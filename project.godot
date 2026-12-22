@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="Urban Transport Simulator"
+run/main_scene="uid://bpu50fp23f6ga"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 config/icon="res://icon.svg"
 

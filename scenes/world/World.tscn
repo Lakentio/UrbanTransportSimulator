@@ -1,3 +1,18 @@
 [gd_scene format=3 uid="uid://dgwrn34apgqt7"]
 
+[ext_resource type="Script" uid="uid://dpnext17xy6ok" path="res://scripts/world/Terrain.gd" id="1_5qbjp"]
+[ext_resource type="Script" uid="uid://b0706o4w1o0eu" path="res://scripts/world/World.gd" id="1_6eebf"]
+[ext_resource type="Script" uid="uid://bobv1m5bd0orv" path="res://scripts/world/SelectionMaker.gd" id="3_gbddb"]
+[ext_resource type="Script" uid="uid://bprultc8fvb1u" path="res://scripts/world/TerrainData.gd" id="4_gbddb"]
+
 [node name="World" type="Node2D" unique_id=1142461105]
+script = ExtResource("1_6eebf")
+
+[node name="Terrain" type="Node2D" parent="." unique_id=202075987]
+script = ExtResource("1_5qbjp")
+
+[node name="SelectionMarker" type="Node2D" parent="." unique_id=1351112433]
+script = ExtResource("3_gbddb")
+
+[node name="TerrainData" type="Node" parent="." unique_id=295357669]
+script = ExtResource("4_gbddb")
