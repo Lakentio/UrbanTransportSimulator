@@ -22,26 +22,13 @@ static func fract(value: float) -> float:
 	return value - floorf(value)
 
 
-# Hash determinístico.
 static func hash_value(p: Vector2, seed: int) -> float:
-	p += Vector2(
-		float(seed) * 0.001,
-		float(seed) * 0.002
-	)
-	
-	var point := Vector2(
-		fract(p.x * 123.34),
-		fract(p.y * 456.21)
-	)
+	var value := sin(
+		p.dot(Vector2(127.1, 311.7))
+		+ float(seed) * 0.01
+	) * 43758.5453
 
-	var product := (
-		point.x * (point.x + 45.32)
-		+ point.y * (point.y + 45.32)
-	)
-
-	point += Vector2.ONE * product
-
-	return fract(point.x * point.y)
+	return fract(value)
 
 
 # Ruído contínuo interpolado.
@@ -79,6 +66,29 @@ static func fbm(p: Vector2, seed: int) -> float:
 		amplitude *= 0.5
 
 	return result
+	
+
+static func ridged_fbm(p: Vector2, seed: int) -> float:
+	var result: float = 0.0
+	var amplitude: float = 0.5
+	var point: Vector2 = p
+
+	for i in range(5):
+		var noise_value: float = value_noise(point, seed)
+
+		var ridge: float = 1.0 - abs(
+			2.0 * noise_value - 1.0
+		)
+
+		ridge = pow(ridge, 2.0)
+
+		result += ridge * amplitude
+
+		point *= 2.0
+		amplitude *= 0.5
+
+	return result
+
 
 
 # Umidade regional.
@@ -96,6 +106,7 @@ static func sample_moisture(
 
 
 # Elevação relativa do terreno.
+
 static func sample_elevation(
 	world_position: Vector2,
 	seed: int
@@ -103,36 +114,87 @@ static func sample_elevation(
 
 	var p := world_position * TERRAIN_SCALE
 
-	# Distorção das coordenadas para evitar padrões uniformes.
-	var warp := Vector2(
-		fbm(p + Vector2(12.3, 45.6), seed),
-		fbm(p + Vector2(78.2, 13.7), seed)
-	)
-
-	warp = (warp - Vector2.ONE * 0.5) * 1.15
-
-	var warped := p + warp
-
+	# Estrutura continental.
 	var continental := fbm(
-		warped * 0.55,
+		p * 0.12 + Vector2(120.4, 35.7),
 		seed
 	)
 
+	# Relevo regional.
 	var regional := fbm(
-		warped * 1.7 + Vector2(17.2, 9.1),
+		p * 0.48 + Vector2(17.2, 9.1),
 		seed
 	)
 
-	var detail := fbm(
-		warped * 6.0 + Vector2(42.1, 25.8),
+	# Irregularidades locais.
+	var local := fbm(
+		p * 2.2 + Vector2(42.1, 25.8),
+		seed
+	)
+	
+
+	# Deformação do domínio.
+	var warp := Vector2(
+		fbm(p * 0.16 + Vector2(83.6, 51.4), seed),
+		fbm(p * 0.16 + Vector2(29.3, 74.8), seed)
+	)
+
+	var mountain_p: Vector2 = p + (
+		warp - Vector2(0.5, 0.5)
+	) * 2.2
+
+	# Regiões montanhosas.
+	var mountain_region: float = fbm(
+		mountain_p * 0.20 + Vector2(61.2, 38.5),
 		seed
 	)
 
+	var mountain_mask: float = smoothstep(
+		0.52,
+		0.70,
+		mountain_region
+	)
+
+	# Estrutura principal.
+	var ridge_large: float = ridged_fbm(
+		mountain_p * 0.75 + Vector2(12.8, 91.4),
+		seed
+	)
+
+	# Detalhes menores.
+	var ridge_detail: float = ridged_fbm(
+		mountain_p * 1.55 + Vector2(47.2, 16.9),
+		seed
+	)
+
+	var mountain_texture: float = (
+		ridge_large * 0.70
+		+ ridge_detail * 0.30
+	)
+
+	var land_mask: float = smoothstep(
+		0.43,
+		0.55,
+		continental
+	)
+
+	var mountain_relief: float = (
+		mountain_mask
+		* land_mask
+		* (
+			0.12
+			+ pow(mountain_texture, 1.5) * 0.48
+		)
+	)
+
+	
 	return (
-		(continental - 0.5) * 1.55
+		(continental - 0.47) * 3.0
 		+ (regional - 0.5) * 0.72
-		+ (detail - 0.5) * 0.12
+		+ (local - 0.5) * 0.10
+		+ mountain_relief
 	)
+
 
 
 # Calcula a inclinação aproximada em graus.
