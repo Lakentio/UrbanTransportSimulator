@@ -1,0 +1,11 @@
+[gd_scene format=3 uid="uid://bpu50fp23f6ga"]
+
+[ext_resource type="PackedScene" uid="uid://dgwrn34apgqt7" path="res://scenes/world/World.tscn" id="1_nha0i"]
+[ext_resource type="Script" uid="uid://btitdlbhc16wm" path="res://scripts/camera/CameraController.gd" id="1_u1xfj"]
+
+[node name="Main" type="Node2D" unique_id=120254929]
+
+[node name="World" parent="." unique_id=1142461105 instance=ExtResource("1_nha0i")]
+
+[node name="Camera2D" type="Camera2D" parent="." unique_id=2048653921]
+script = ExtResource("1_u1xfj")
