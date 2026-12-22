@@ -1,175 +1,261 @@
-
 class_name HydrologyData
 extends Node
 
-const GRID_SIZE: int = 65
-const CELL_SIZE: float = 32.0
-const RIVER_THRESHOLD: float = 30.0
+signal generated
 
-const DIRECTIONS = [
-	Vector2i(-1, -1),
-	Vector2i(0, -1),
-	Vector2i(1, -1),
-	Vector2i(-1, 0),
-	Vector2i(1, 0),
-	Vector2i(-1, 1),
-	Vector2i(0, 1),
-	Vector2i(1, 1)
+# Hidrografia do mundo inteiro em baixa resolução, calculada uma única vez.
+const CELLS_PER_REGION: int = 16
+const GRID_SIZE: int = TerrainDataModel.REGIONS * CELLS_PER_REGION + 1
+const CELL_SIZE: float = TerrainDataModel.MAP_SIZE / CELLS_PER_REGION
+const WORLD_ORIGIN := Vector2.ONE * -TerrainDataModel.REGIONS * TerrainDataModel.MAP_SIZE / 2.0
+# Quantas células precisam drenar para um ponto até ele virar rio.
+const RIVER_THRESHOLD: float = 40.0
+# Inclinação mínima imposta ao preencher depressões.
+const FLAT_EPSILON: float = 0.00001
+
+const DIRECTIONS: Array[Vector2i] = [
+	Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1), Vector2i(-1, 0),
+	Vector2i(1, 0), Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1)
 ]
 
 @onready var terrain_data: TerrainDataModel = $"../TerrainData"
 
-var region_origin := Vector2(-1024.0, -1024.0)
-
 var elevations := PackedFloat32Array()
+var filled := PackedFloat64Array()
 var downstream := PackedInt32Array()
 var accumulation := PackedFloat32Array()
+var is_sea := PackedByteArray()
+# Trechos de rio: [ponto_a, ponto_b, meia_largura], em coordenadas do mundo.
+var river_segments: Array = []
+# Lagos de terreno alto: [centro, raio].
+var lakes: Array = []
+
+var _flood_order := PackedInt32Array()
+var _heap: Array[Vector2] = [] # x = altura, y = índice
 
 
 func _ready() -> void:
-	generate_region()
+	generate_world()
+	terrain_data.generate_region(terrain_data.region, river_segments, lakes)
 
 
-func generate_region() -> void:
-	var total_cells := GRID_SIZE * GRID_SIZE
+func generate_world() -> void:
+	_sample_world()
+	_find_sea()
+	_fill_depressions()
+	_calculate_flow_direction()
+	_calculate_accumulation()
+	_build_rivers()
+	_build_lakes()
+	terrain_data.clear_cache()
 
-	elevations.resize(total_cells)
-	downstream.resize(total_cells)
-	accumulation.resize(total_cells)
 
+func go_to_region(coords: Vector2i) -> void:
+	terrain_data.generate_region(coords, river_segments, lakes)
+
+
+func cell_position(index: int) -> Vector2:
+	return WORLD_ORIGIN + Vector2(index % GRID_SIZE, index / GRID_SIZE) * CELL_SIZE
+
+
+func _sample_world() -> void:
+	var rows: Array = []
+	rows.resize(GRID_SIZE)
+	var seed := terrain_data.world_seed
+	var task := WorkerThreadPool.add_group_task(func(y: int) -> void:
+		var row := PackedFloat32Array()
+		row.resize(GRID_SIZE)
+		for x in GRID_SIZE:
+			row[x] = TerrainDataModel.sample_elevation(WORLD_ORIGIN + Vector2(x, y) * CELL_SIZE, seed)
+		rows[y] = row
+	, GRID_SIZE)
+	WorkerThreadPool.wait_for_group_task_completion(task)
+	elevations.clear()
+	for row in rows:
+		elevations.append_array(row)
+
+
+# Lagos ficam em depressões atravessadas por rios, acima do nível do mar,
+# no máximo um por região para não se amontoarem.
+func _build_lakes() -> void:
+	lakes.clear()
+	var best := {}
+	for i in downstream.size():
+		if _is_border(i) or accumulation[i] < RIVER_THRESHOLD * 0.5:
+			continue
+		if elevations[i] < TerrainDataModel.SEA_LEVEL + 0.15:
+			continue
+		var depth := filled[i] - elevations[i]
+		if depth < 0.03:
+			continue
+		var block := Vector2i(i % GRID_SIZE, i / GRID_SIZE) / CELLS_PER_REGION
+		if not best.has(block) or depth > filled[best[block]] - elevations[best[block]]:
+			best[block] = i
+	for i in best.values():
+		var depth := filled[i] - elevations[i]
+		lakes.append([_node_position(i), clampf(150.0 + depth * 1800.0, 170.0, 520.0)])
+
+
+# Posição do nó do rio, deslocada da grade de forma determinística.
+func _node_position(index: int) -> Vector2:
+	# Fozes ficam no ponto exato amostrado, que com certeza está na água.
+	if elevations[index] < TerrainDataModel.SEA_LEVEL:
+		return cell_position(index)
+	var cell := Vector2(index % GRID_SIZE, index / GRID_SIZE)
+	var seed := terrain_data.world_seed
+	var offset := Vector2(
+		TerrainDataModel.hash_value(cell, seed + 1),
+		TerrainDataModel.hash_value(cell, seed + 2)) - Vector2(0.5, 0.5)
+	return cell_position(index) + offset * CELL_SIZE * 0.5
+
+
+# Transforma o grafo de drenagem em curvas com meandros.
+func _build_rivers() -> void:
+	river_segments.clear()
+	var main_upstream := {}
+	for i in downstream.size():
+		var next := downstream[i]
+		if next >= 0 and accumulation[i] >= RIVER_THRESHOLD:
+			if not main_upstream.has(next) or accumulation[i] > accumulation[main_upstream[next]]:
+				main_upstream[next] = i
+
+	for i in downstream.size():
+		var next := downstream[i]
+		if next < 0 or accumulation[i] < RIVER_THRESHOLD:
+			continue
+		# Trechos totalmente submersos não precisam ser desenhados.
+		if maxf(elevations[i], elevations[next]) < TerrainDataModel.SEA_LEVEL:
+			continue
+		var start := _node_position(i)
+		var end := _node_position(next)
+		# Catmull-Rom: a curva segue a direção do trecho anterior e do seguinte.
+		var before := _node_position(main_upstream[i]) if main_upstream.has(i) else start * 2.0 - end
+		var after := _node_position(downstream[next]) if downstream[next] >= 0 else end * 2.0 - start
+		var normal := (end - start).orthogonal().normalized()
+		var half_width := clampf(sqrt(accumulation[i]) * 4.0, 24.0, 120.0)
+		var previous := start
+		for step in range(1, 13):
+			var t := step / 12.0
+			var point := start.cubic_interpolate(end, before, after, t)
+			var wave := TerrainDataModel.value_noise(point / 260.0, terrain_data.world_seed) - 0.5
+			point += normal * wave * 180.0 * sin(PI * t)
+			river_segments.append([previous, point, half_width])
+			previous = point
+
+
+func _neighbors(index: int) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	var x := index % GRID_SIZE
+	var y := index / GRID_SIZE
+	for direction in DIRECTIONS:
+		var nx := x + direction.x
+		var ny := y + direction.y
+		if nx >= 0 and nx < GRID_SIZE and ny >= 0 and ny < GRID_SIZE:
+			result.append(ny * GRID_SIZE + nx)
+	return result
+
+
+func _is_border(index: int) -> bool:
+	var x := index % GRID_SIZE
+	var y := index / GRID_SIZE
+	return x == 0 or y == 0 or x == GRID_SIZE - 1 or y == GRID_SIZE - 1
+
+
+# Mar é a água abaixo do nível do mar conectada à borda do mapa.
+func _find_sea() -> void:
+	is_sea.resize(elevations.size())
+	is_sea.fill(0)
+	var queue: Array[int] = []
+	for i in elevations.size():
+		if _is_border(i) and elevations[i] < TerrainDataModel.SEA_LEVEL:
+			is_sea[i] = 1
+			queue.append(i)
+	while not queue.is_empty():
+		for n in _neighbors(queue.pop_back()):
+			if is_sea[n] == 0 and elevations[n] < TerrainDataModel.SEA_LEVEL:
+				is_sea[n] = 1
+				queue.append(n)
+
+
+# Priority-flood: garante que toda célula tenha um caminho descendente até a saída.
+func _fill_depressions() -> void:
+	var total := elevations.size()
+	var visited := PackedByteArray()
+	visited.resize(total)
+	filled.resize(total)
+	_flood_order.clear()
+	_heap.clear()
+
+	for i in total:
+		filled[i] = elevations[i]
+		if _is_border(i) or is_sea[i] == 1:
+			visited[i] = 1
+			_push(filled[i], i)
+
+	while not _heap.is_empty():
+		var index := _pop()
+		_flood_order.append(index)
+		for n in _neighbors(index):
+			if visited[n] == 0:
+				visited[n] = 1
+				filled[n] = maxf(elevations[n], filled[index] + FLAT_EPSILON)
+				_push(filled[n], n)
+
+
+func _calculate_flow_direction() -> void:
+	downstream.resize(filled.size())
 	downstream.fill(-1)
+	for i in filled.size():
+		if _is_border(i) or is_sea[i] == 1:
+			continue
+		var best_slope := 0.0
+		for n in _neighbors(i):
+			var diagonal := i % GRID_SIZE != n % GRID_SIZE and i / GRID_SIZE != n / GRID_SIZE
+			var slope := (filled[i] - filled[n]) / (sqrt(2.0) if diagonal else 1.0)
+			if slope > best_slope:
+				best_slope = slope
+				downstream[i] = n
+
+
+func _calculate_accumulation() -> void:
+	accumulation.resize(filled.size())
 	accumulation.fill(1.0)
-
-	sample_region()
-	calculate_flow_direction()
-	calculate_accumulation()
-
-	print("=== Hidrografia ===")
-	print("Células: ", total_cells)
-	print("Maior acumulação: ", get_max_accumulation())
-	print("Células de rio: ", get_river_cell_count())
-	print("Depressões locais: ", get_sink_count())
+	# A ordem inversa da inundação vai do ponto mais alto ao mais baixo.
+	for k in range(_flood_order.size() - 1, -1, -1):
+		var index := _flood_order[k]
+		if downstream[index] >= 0:
+			accumulation[downstream[index]] += accumulation[index]
 
 
-func get_cell_index(x: int, y: int) -> int:
-	return y * GRID_SIZE + x
+func _push(height: float, index: int) -> void:
+	_heap.append(Vector2(height, index))
+	var child := _heap.size() - 1
+	while child > 0:
+		var parent := (child - 1) / 2
+		if _heap[parent].x <= _heap[child].x:
+			break
+		var swap := _heap[parent]
+		_heap[parent] = _heap[child]
+		_heap[child] = swap
+		child = parent
 
 
-func get_world_position(x: int, y: int) -> Vector2:
-	return region_origin + Vector2(
-		x * CELL_SIZE,
-		y * CELL_SIZE
-	)
-
-
-func sample_region() -> void:
-	for y in range(GRID_SIZE):
-		for x in range(GRID_SIZE):
-			var index := get_cell_index(x, y)
-			var world_position := get_world_position(x, y)
-
-			elevations[index] = TerrainDataModel.sample_elevation(
-				world_position,
-				terrain_data.world_seed
-			)
-
-
-
-func calculate_flow_direction() -> void:
-	for y in range(GRID_SIZE):
-		for x in range(GRID_SIZE):
-			var current_index: int = get_cell_index(x, y)
-			var current_elevation: float = elevations[current_index]
-
-			# O oceano é o destino final da drenagem.
-			if current_elevation < -0.24:
-				downstream[current_index] = -1
-				continue
-
-			var best_slope: float = 0.0
-			var best_index: int = -1
-
-			for direction in DIRECTIONS:
-				var nx: int = x + direction.x
-				var ny: int = y + direction.y
-
-				if nx < 0 or nx >= GRID_SIZE:
-					continue
-
-				if ny < 0 or ny >= GRID_SIZE:
-					continue
-
-				var neighbor_index: int = get_cell_index(nx, ny)
-				var neighbor_elevation: float = elevations[neighbor_index]
-
-				var distance: float = CELL_SIZE
-
-				if direction.x != 0 and direction.y != 0:
-					distance *= sqrt(2.0)
-
-				var slope: float = (
-					current_elevation - neighbor_elevation
-				) / distance
-
-				if slope > best_slope:
-					best_slope = slope
-					best_index = neighbor_index
-
-			downstream[current_index] = best_index
-
-
-func calculate_accumulation() -> void:
-	var order: Array[int] = []
-
-	for i in range(elevations.size()):
-		order.append(i)
-
-	order.sort_custom(
-		func(a: int, b: int) -> bool:
-			return elevations[a] > elevations[b]
-	)
-
-	for index in order:
-		var next_index := downstream[index]
-
-		if next_index >= 0:
-			accumulation[next_index] += accumulation[index]
-
-
-func get_max_accumulation() -> float:
-	var maximum := 0.0
-
-	for value in accumulation:
-		maximum = maxf(maximum, value)
-
-	return maximum
-
-
-func get_river_cell_count() -> int:
-	var count := 0
-
-	for value in accumulation:
-		if value >= RIVER_THRESHOLD:
-			count += 1
-
-	return count
-
-
-func get_sink_count() -> int:
-	var count := 0
-
-	for index in range(downstream.size()):
-		if downstream[index] == -1:
-			count += 1
-
-	return count
-
-
-func is_river_cell(x: int, y: int) -> bool:
-	if x < 0 or x >= GRID_SIZE:
-		return false
-
-	if y < 0 or y >= GRID_SIZE:
-		return false
-
-	return accumulation[get_cell_index(x, y)] >= RIVER_THRESHOLD
+func _pop() -> int:
+	var top := int(_heap[0].y)
+	var last: Vector2 = _heap.pop_back()
+	if not _heap.is_empty():
+		_heap[0] = last
+		var parent := 0
+		while true:
+			var child := parent * 2 + 1
+			if child >= _heap.size():
+				break
+			if child + 1 < _heap.size() and _heap[child + 1].x < _heap[child].x:
+				child += 1
+			if _heap[parent].x <= _heap[child].x:
+				break
+			var swap := _heap[parent]
+			_heap[parent] = _heap[child]
+			_heap[child] = swap
+			parent = child
+	return top

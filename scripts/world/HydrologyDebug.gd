@@ -1,73 +1,49 @@
 extends Node2D
 
-@onready var hydrology_data: HydrologyData = $"../HydrologyData"
+# Desenha os rios como linhas suavizadas, mais largas conforme a vazão.
+
+const RIVER_COLOR := Color(0.22, 0.38, 0.43)
+
+@onready var hydrology: HydrologyData = $"../HydrologyData"
+@onready var terrain_data: TerrainDataModel = $"../TerrainData"
 
 
 func _ready() -> void:
+	hydrology.generated.connect(queue_redraw)
 	queue_redraw()
 
 
 func _draw() -> void:
-	if hydrology_data.accumulation.is_empty():
+	if hydrology.accumulation.is_empty():
 		return
 
-	var max_accumulation: float = hydrology_data.get_max_accumulation()
+	var rivers := terrain_data.river_cells
 
-	if max_accumulation <= 0.0:
-		return
+	# Afluente principal de cada célula, usado para suavizar o traçado.
+	var main_upstream := {}
+	for i in rivers.size():
+		var next := hydrology.downstream[i]
+		if rivers[i] == 1 and next >= 0:
+			if not main_upstream.has(next) or hydrology.accumulation[i] > hydrology.accumulation[main_upstream[next]]:
+				main_upstream[next] = i
 
-	for index in range(hydrology_data.accumulation.size()):
-			var x: int = index % hydrology_data.GRID_SIZE
-			var y: int = int(index / hydrology_data.GRID_SIZE)
-
-			if not hydrology_data.is_river_cell(x, y):
-				continue
-
-			var downstream_index: int = hydrology_data.downstream[index]
-
-			if downstream_index < 0:
-				continue
-
-			var start_position: Vector2 = get_cell_position(index)
-			var end_position: Vector2 = get_cell_position(downstream_index)
-
-			var accumulation_value: float = hydrology_data.accumulation[index]
-			var intensity: float = clampf(
-			accumulation_value / max_accumulation,
-			0.15,
-			1.0
-		)
-
-			var river_color := Color(
-			0.10,
-			0.48,
-			0.95,
-			0.35 + intensity * 0.65
-		)
-
-			var river_width: float = lerpf(
-			1.5,
-			5.0,
-			intensity
-		)
-
-			draw_line(
-			start_position,
-			end_position,
-			river_color,
-			river_width,
-			true
-		)
-
-			draw_circle(
-			start_position,
-			2.0 + intensity * 2.0,
-			river_color
-		)
+	for i in rivers.size():
+		var next := hydrology.downstream[i]
+		if rivers[i] == 0 or next < 0:
+			continue
+		var width := clampf(sqrt(hydrology.accumulation[i]) * 0.35, 3.0, 24.0)
+		var start := _smoothed(i, main_upstream)
+		var end := _smoothed(next, main_upstream)
+		draw_line(start, end, RIVER_COLOR, width, true)
+		draw_circle(start, width * 0.5, RIVER_COLOR)
 
 
-func get_cell_position(index: int) -> Vector2:
-	var x: int = index % hydrology_data.GRID_SIZE
-	var y: int = int(index / hydrology_data.GRID_SIZE)
+func _position_of(index: int) -> Vector2:
+	return TerrainDataModel.cell_position(index % HydrologyData.GRID_SIZE, index / HydrologyData.GRID_SIZE)
 
-	return hydrology_data.get_world_position(x, y)
+
+func _smoothed(index: int, main_upstream: Dictionary) -> Vector2:
+	var next := hydrology.downstream[index]
+	if next < 0 or not main_upstream.has(index):
+		return _position_of(index)
+	return _position_of(index) * 0.5 + (_position_of(next) + _position_of(main_upstream[index])) * 0.25

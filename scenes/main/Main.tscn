@@ -9,4 +9,4 @@
 
 [node name="Camera2D" type="Camera2D" parent="." unique_id=2048653921]
 script = ExtResource("1_u1xfj")
-min_zoom = 0.0
+min_zoom = 0.12
