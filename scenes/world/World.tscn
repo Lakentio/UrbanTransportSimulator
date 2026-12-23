@@ -5,20 +5,18 @@
 [ext_resource type="Script" uid="uid://bobv1m5bd0orv" path="res://scripts/world/SelectionMaker.gd" id="3_gbddb"]
 [ext_resource type="Script" uid="uid://bprultc8fvb1u" path="res://scripts/world/TerrainData.gd" id="4_gbddb"]
 [ext_resource type="Script" uid="uid://dly4by3jvor1w" path="res://scripts/world/HydrologyData.gd" id="5_qxiha"]
-
-[ext_resource type="Script" path="res://scripts/world/WorldMap.gd" id="7_map"]
-
-[ext_resource type="Script" path="res://scripts/world/Vegetation.gd" id="8_veg"]
-
-[ext_resource type="Script" path="res://scripts/infrastructure/RoadNetwork.gd" id="9_net"]
-[ext_resource type="Script" path="res://scripts/infrastructure/RoadRenderer.gd" id="10_ren"]
-[ext_resource type="Script" path="res://scripts/infrastructure/RoadTool.gd" id="11_tool"]
+[ext_resource type="Script" uid="uid://chgg75ov31sx4" path="res://scripts/world/WorldMap.gd" id="7_map"]
+[ext_resource type="Script" uid="uid://bu6sqjmscswbx" path="res://scripts/world/Vegetation.gd" id="8_veg"]
+[ext_resource type="Script" uid="uid://cp6fxy47mxqny" path="res://scripts/infrastructure/RoadNetwork.gd" id="9_net"]
+[ext_resource type="Script" uid="uid://b0gdb3a13pdru" path="res://scripts/infrastructure/RoadRenderer.gd" id="10_ren"]
+[ext_resource type="Script" uid="uid://cs5ov40uhqx1w" path="res://scripts/infrastructure/RoadTool.gd" id="11_tool"]
 
 [node name="World" type="Node2D" unique_id=1142461105]
 script = ExtResource("1_6eebf")
 
 [node name="TerrainData" type="Node" parent="." unique_id=295357669]
 script = ExtResource("4_gbddb")
+world_seed = 54
 
 [node name="HydrologyData" type="Node" parent="." unique_id=945525177]
 script = ExtResource("5_qxiha")
@@ -26,20 +24,20 @@ script = ExtResource("5_qxiha")
 [node name="Terrain" type="Node2D" parent="." unique_id=202075987]
 script = ExtResource("1_5qbjp")
 
-[node name="Vegetation" type="Node2D" parent="."]
+[node name="Vegetation" type="Node2D" parent="." unique_id=1383790550]
 script = ExtResource("8_veg")
 
-[node name="RoadNetwork" type="Node" parent="."]
+[node name="RoadNetwork" type="Node" parent="." unique_id=1640432805]
 script = ExtResource("9_net")
 
-[node name="Roads" type="Node2D" parent="."]
+[node name="Roads" type="Node2D" parent="." unique_id=2117241986]
 script = ExtResource("10_ren")
 
-[node name="RoadTool" type="Node2D" parent="."]
+[node name="RoadTool" type="Node2D" parent="." unique_id=2073203805]
 script = ExtResource("11_tool")
 
 [node name="SelectionMarker" type="Node2D" parent="." unique_id=1351112433]
 script = ExtResource("3_gbddb")
 
-[node name="WorldMap" type="CanvasLayer" parent="."]
+[node name="WorldMap" type="CanvasLayer" parent="." unique_id=714977343]
 script = ExtResource("7_map")
