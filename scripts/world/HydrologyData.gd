@@ -32,11 +32,31 @@ var lakes: Array = []
 
 var _flood_order := PackedInt32Array()
 var _heap: Array[Vector2] = [] # x = altura, y = índice
+var _thread: Thread
+# Mapa em baixa resolução, no formato do shader, usado como prévia do terreno.
+var preview_image: Image
 
 
 func _ready() -> void:
-	generate_world()
-	terrain_data.generate_region(terrain_data.region, river_segments, lakes)
+	set_process(true)
+	_thread = Thread.new()
+	_thread.start(generate_world)
+
+
+func _process(_delta: float) -> void:
+	if _thread == null or _thread.is_alive():
+		return
+	_thread.wait_to_finish()
+	_thread = null
+	set_process(false)
+	terrain_data.set_hydrology(river_segments, lakes)
+	generated.emit()
+
+
+func _exit_tree() -> void:
+	if _thread != null:
+		_thread.wait_to_finish()
+		_thread = null
 
 
 func generate_world() -> void:
@@ -47,11 +67,17 @@ func generate_world() -> void:
 	_calculate_accumulation()
 	_build_rivers()
 	_build_lakes()
-	terrain_data.clear_cache()
+	_build_preview()
 
 
-func go_to_region(coords: Vector2i) -> void:
-	terrain_data.generate_region(coords, river_segments, lakes)
+# R = elevação, G = rio, B = umidade, A = praia (os rios são desenhados à parte).
+func _build_preview() -> void:
+	preview_image = Image.create_empty(GRID_SIZE, GRID_SIZE, false, Image.FORMAT_RGBAF)
+	var seed := terrain_data.world_seed
+	for i in elevations.size():
+		var humidity := TerrainDataModel.sample_moisture(cell_position(i), seed)
+		preview_image.set_pixel(i % GRID_SIZE, i / GRID_SIZE, Color(elevations[i], -1.0, humidity, -1.0))
+	preview_image.convert(Image.FORMAT_RGBAH)
 
 
 func cell_position(index: int) -> Vector2:

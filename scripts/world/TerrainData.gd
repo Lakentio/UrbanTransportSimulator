@@ -1,6 +1,8 @@
-
 class_name TerrainDataModel
 extends Node
+
+# Terreno em coordenadas globais, dividido em blocos. Os blocos perto da câmera
+# são gerados em segundo plano e ficam em cache: voltar a um lugar é imediato.
 
 enum SurfaceType {
 	WATER,
@@ -18,37 +20,33 @@ const SLOPE_SAMPLE_DISTANCE: float = 32.0
 # Converte a elevação relativa em unidades de mundo (usado na declividade).
 const HEIGHT_SCALE: float = 200.0
 
-# O mundo é uma grade de REGIONS x REGIONS regiões. Só a atual é detalhada.
+# Mundo finito de REGIONS x REGIONS regiões, centrado em (0, 0).
+# A região serve só para nomear lugares e navegar pelo mapa.
 const REGIONS: int = 16
 const MAP_SIZE: float = 8192.0 # lado de uma região
-const CELL_SIZE: float = 32.0
-const REGION_CELLS: int = int(MAP_SIZE / CELL_SIZE)
-# Margem calculada além das bordas, para praias e rios se encaixarem.
-const PADDING: int = 8
-const GRID_SIZE: int = REGION_CELLS + 1 + PADDING * 2
-const MAP_ORIGIN := Vector2(-MAP_SIZE / 2.0, -MAP_SIZE / 2.0)
-const GRID_ORIGIN := MAP_ORIGIN - Vector2.ONE * PADDING * CELL_SIZE
+const WORLD_SIZE: float = REGIONS * MAP_SIZE
+const WORLD_RECT := Rect2(-WORLD_SIZE / 2.0, -WORLD_SIZE / 2.0, WORLD_SIZE, WORLD_SIZE)
 
 const SEA_LEVEL: float = -0.24
 const FOREST_LEVEL: float = 0.60
 const HIGHLAND_LEVEL: float = 0.55
-const BEACH_CELLS: float = 3.5 # largura máxima da praia, em células
-const BEACH_HEIGHT: float = 0.14 # acima do mar; encostas altas não têm praia
-const VALLEY_DEPTH: float = 0.22
-const VALLEY_WIDTH: float = 520.0 # para cada lado da margem
 
-signal region_generated
+# Blocos mantidos na memória. Passando disso, saem os vistos há mais tempo.
+const MAX_CACHED_CHUNKS: int = 400
+
+signal chunk_loaded(chunk: TerrainChunk)
+signal chunk_unloaded(coords: Vector2i)
 
 @export var world_seed: int = 12345
-@export var region := Vector2i(8, 8)
 
-# Dados da região atual. A posição local (0, 0) é o centro da região.
-var elevations := PackedFloat32Array()
-var moisture := PackedFloat32Array()
-var river := PackedFloat32Array() # > 0 dentro do rio (distância até a margem / 64)
-var beach := PackedFloat32Array() # > 0 na areia
-var lake := PackedByteArray()
-var _cache := {}
+var chunks := {} # Vector2i -> TerrainChunk pronto
+var _pending := {} # Vector2i -> [id da tarefa, TerrainChunk]
+var _last_seen := {} # Vector2i -> passada em que esteve na tela
+var _tick := 0
+var _rivers := {} # Vector2i -> trechos que alcançam o bloco
+var _lakes := {}
+var _ready_to_stream := false
+var _max_tasks: int = maxi(1, OS.get_processor_count() - 1)
 
 
 # Hash inteiro: determinístico, sem os artefatos de sin() com valores grandes.
@@ -258,6 +256,140 @@ static func sample_elevation(
 
 
 
+# Chamado depois que a hidrografia do mundo está pronta.
+func set_hydrology(river_segments: Array, lakes: Array) -> void:
+	_rivers.clear()
+	_lakes.clear()
+	for segment in river_segments:
+		var area := Rect2(segment[0], Vector2.ZERO).expand(segment[1]).grow(segment[2] + TerrainChunk.VALLEY_WIDTH)
+		_add_to_buckets(_rivers, area, segment)
+	for item in lakes:
+		var radius: float = item[1] * 1.6 + 64.0
+		_add_to_buckets(_lakes, Rect2(item[0], Vector2.ZERO).grow(radius), item)
+	_ready_to_stream = true
+
+
+func _add_to_buckets(buckets: Dictionary, area: Rect2, item: Array) -> void:
+	area = area.grow(TerrainChunk.PADDING * TerrainChunk.CELL_SIZE + TerrainChunk.CELL_SIZE)
+	var low := chunk_coords(area.position)
+	var high := chunk_coords(area.end)
+	for y in range(low.y, high.y + 1):
+		for x in range(low.x, high.x + 1):
+			var key := Vector2i(x, y)
+			if not buckets.has(key):
+				buckets[key] = []
+			buckets[key].append(item)
+
+
+static func chunk_coords(world_position: Vector2) -> Vector2i:
+	return Vector2i((world_position / TerrainChunk.SIZE).floor())
+
+
+static func region_coords(world_position: Vector2) -> Vector2i:
+	return Vector2i(((world_position - WORLD_RECT.position) / MAP_SIZE).floor()).clamp(
+		Vector2i.ZERO, Vector2i.ONE * (REGIONS - 1))
+
+
+static func region_center(coords: Vector2i) -> Vector2:
+	return WORLD_RECT.position + (Vector2(coords) + Vector2.ONE * 0.5) * MAP_SIZE
+
+
+func _process(_delta: float) -> void:
+	if not _ready_to_stream:
+		return
+	var camera := get_viewport().get_camera_2d()
+	if camera == null:
+		return
+	var view_size := get_viewport().get_visible_rect().size / camera.zoom
+	stream(Rect2(camera.get_screen_center_position() - view_size / 2.0, view_size))
+
+
+# Pede os blocos visíveis (mais uma borda), do centro para fora, e limita o cache.
+func stream(view: Rect2) -> void:
+	var limit := WORLD_RECT.grow(-1.0)
+	var low := chunk_coords(view.position.clamp(limit.position, limit.end)) - Vector2i.ONE
+	var high := chunk_coords(view.end.clamp(limit.position, limit.end)) + Vector2i.ONE
+	_tick += 1
+
+	for key in _pending.keys():
+		var task: Array = _pending[key]
+		if WorkerThreadPool.is_task_completed(task[0]):
+			WorkerThreadPool.wait_for_task_completion(task[0])
+			_pending.erase(key)
+			chunks[key] = task[1]
+			chunk_loaded.emit(task[1])
+
+	var wanted: Array[Vector2i] = []
+	for y in range(low.y, high.y + 1):
+		for x in range(low.x, high.x + 1):
+			var key := Vector2i(x, y)
+			_last_seen[key] = _tick
+			if not chunks.has(key) and not _pending.has(key) \
+					and WORLD_RECT.has_point((Vector2(key) + Vector2.ONE * 0.5) * TerrainChunk.SIZE):
+				wanted.append(key)
+	var center := view.get_center() / TerrainChunk.SIZE - Vector2.ONE * 0.5
+	wanted.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return Vector2(a).distance_squared_to(center) < Vector2(b).distance_squared_to(center))
+
+	for key in wanted:
+		if _pending.size() >= _max_tasks:
+			break
+		var chunk := TerrainChunk.new(key)
+		var task_id := WorkerThreadPool.add_task(
+			chunk.build.bind(world_seed, _rivers.get(key, []), _lakes.get(key, [])))
+		_pending[key] = [task_id, chunk]
+
+	_trim_cache()
+
+
+func _trim_cache() -> void:
+	var excess := chunks.size() - MAX_CACHED_CHUNKS
+	if excess <= 0:
+		return
+	# Nunca descarta o que está na tela agora.
+	var old: Array = chunks.keys().filter(func(key: Vector2i) -> bool:
+		return _last_seen.get(key, 0) < _tick)
+	old.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return _last_seen.get(a, 0) < _last_seen.get(b, 0))
+	for key in old.slice(0, excess):
+		chunks.erase(key)
+		_last_seen.erase(key)
+		chunk_unloaded.emit(key)
+
+
+func _exit_tree() -> void:
+	for task in _pending.values():
+		WorkerThreadPool.wait_for_task_completion(task[0])
+	_pending.clear()
+
+
+# Devolve o bloco de um ponto, gerando-o na hora se ainda não existir.
+# Assim estradas e rotas podem consultar o terreno em qualquer lugar.
+func get_chunk(world_position: Vector2) -> TerrainChunk:
+	var key := chunk_coords(world_position)
+	if chunks.has(key):
+		return chunks[key]
+	if _pending.has(key):
+		var task: Array = _pending[key]
+		WorkerThreadPool.wait_for_task_completion(task[0])
+		_pending.erase(key)
+		chunks[key] = task[1]
+	else:
+		var chunk := TerrainChunk.new(key)
+		chunk.build(world_seed, _rivers.get(key, []), _lakes.get(key, []))
+		chunks[key] = chunk
+	chunk_loaded.emit(chunks[key])
+	return chunks[key]
+
+
+func get_elevation(world_position: Vector2) -> float:
+	return get_chunk(world_position).get_elevation(world_position)
+
+
+func get_surface(world_position: Vector2) -> SurfaceType:
+	return get_chunk(world_position).get_surface(world_position)
+
+
 # Declividade em graus, medida sobre o relevo gerado.
 func get_slope(world_position: Vector2) -> float:
 	var d := SLOPE_SAMPLE_DISTANCE
@@ -266,205 +398,3 @@ func get_slope(world_position: Vector2) -> float:
 		get_elevation(world_position + Vector2(0.0, d)) - get_elevation(world_position - Vector2(0.0, d))
 	) * HEIGHT_SCALE / (2.0 * d)
 	return rad_to_deg(atan(gradient.length()))
-
-
-static func region_center(coords: Vector2i) -> Vector2:
-	return (Vector2(coords) - Vector2.ONE * (REGIONS / 2.0 - 0.5)) * MAP_SIZE
-
-
-func generate_region(coords: Vector2i, rivers: Array, lakes: Array) -> void:
-	region = coords.clamp(Vector2i.ZERO, Vector2i.ONE * (REGIONS - 1))
-	if not _cache.has(region):
-		_cache[region] = _build_region(rivers, lakes)
-	var data: Array = _cache[region]
-	elevations = data[0]
-	moisture = data[1]
-	river = data[2]
-	beach = data[3]
-	lake = data[4]
-	region_generated.emit()
-
-
-func clear_cache() -> void:
-	_cache.clear()
-
-
-func _build_region(rivers: Array, lakes: Array) -> Array:
-	var origin := region_center(region) + GRID_ORIGIN
-	# O ruído é amostrado a cada 2 células e interpolado (4x mais rápido).
-	var coarse := (GRID_SIZE - 1) / 2 + 1
-	var rows: Array = []
-	rows.resize(coarse)
-	var seed := world_seed
-	var task := WorkerThreadPool.add_group_task(func(y: int) -> void:
-		var row := PackedVector2Array()
-		row.resize(coarse)
-		for x in coarse:
-			var p := origin + Vector2(x, y) * CELL_SIZE * 2.0
-			row[x] = Vector2(sample_elevation(p, seed), sample_moisture(p, seed))
-		rows[y] = row
-	, coarse)
-	WorkerThreadPool.wait_for_group_task_completion(task)
-
-	var total := GRID_SIZE * GRID_SIZE
-	var heights := PackedFloat32Array()
-	var humidity := PackedFloat32Array()
-	heights.resize(total)
-	humidity.resize(total)
-	for y in GRID_SIZE:
-		for x in GRID_SIZE:
-			var x0 := mini(x / 2, coarse - 2)
-			var y0 := mini(y / 2, coarse - 2)
-			var t := Vector2(x / 2.0 - x0, y / 2.0 - y0)
-			var value: Vector2 = rows[y0][x0].lerp(rows[y0][x0 + 1], t.x).lerp(
-				rows[y0 + 1][x0].lerp(rows[y0 + 1][x0 + 1], t.x), t.y)
-			heights[y * GRID_SIZE + x] = value.x
-			humidity[y * GRID_SIZE + x] = value.y
-
-	var water := _rasterize_rivers(rivers, origin)
-	var lake_mask := _rasterize_lakes(lakes, origin, water)
-	_carve_valleys(heights, rivers, origin)
-
-	return [heights, humidity, water, _build_beach(heights), lake_mask]
-
-
-# Rebaixa o terreno ao redor dos rios, sem afundá-lo abaixo do mar.
-func _carve_valleys(heights: PackedFloat32Array, rivers: Array, origin: Vector2) -> void:
-	var strength := PackedFloat32Array()
-	strength.resize(heights.size())
-	for segment in rivers:
-		var a: Vector2 = segment[0] - origin
-		var b: Vector2 = segment[1] - origin
-		var reach: float = segment[2] + VALLEY_WIDTH
-		var low := Vector2i(((a.min(b) - Vector2.ONE * reach) / CELL_SIZE).floor()).max(Vector2i.ZERO)
-		var high := Vector2i(((a.max(b) + Vector2.ONE * reach) / CELL_SIZE).ceil()).min(Vector2i.ONE * (GRID_SIZE - 1))
-		for y in range(low.y, high.y + 1):
-			for x in range(low.x, high.x + 1):
-				var p := Vector2(x, y) * CELL_SIZE
-				var distance := p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b))
-				var i := y * GRID_SIZE + x
-				strength[i] = maxf(strength[i], 1.0 - smoothstep(segment[2], reach, distance))
-	for i in heights.size():
-		var floor_level := SEA_LEVEL + 0.03
-		if heights[i] > floor_level:
-			heights[i] = maxf(floor_level, heights[i] - strength[i] * VALLEY_DEPTH)
-
-
-# lakes: lista de [centro, raio]. O ruído deixa a margem irregular.
-func _rasterize_lakes(lakes: Array, origin: Vector2, water: PackedFloat32Array) -> PackedByteArray:
-	var mask := PackedByteArray()
-	mask.resize(water.size())
-	for item in lakes:
-		var center: Vector2 = item[0] - origin
-		var radius: float = item[1]
-		var reach := Vector2.ONE * (radius * 1.6 + 64.0)
-		var low := Vector2i(((center - reach) / CELL_SIZE).floor()).max(Vector2i.ZERO)
-		var high := Vector2i(((center + reach) / CELL_SIZE).ceil()).min(Vector2i.ONE * (GRID_SIZE - 1))
-		for y in range(low.y, high.y + 1):
-			for x in range(low.x, high.x + 1):
-				var p := Vector2(x, y) * CELL_SIZE
-				var wobble := fbm((origin + p) / 220.0, world_seed) - 0.48
-				var inside := radius * (1.0 + wobble * 1.3) - p.distance_to(center)
-				var i := y * GRID_SIZE + x
-				water[i] = maxf(water[i], clampf(inside / 64.0, -1.0, 4.0))
-				if inside > 0.0:
-					mask[i] = 1
-	return mask
-
-
-# rivers: lista de [ponto_a, ponto_b, meia_largura] em coordenadas do mundo.
-func _rasterize_rivers(rivers: Array, origin: Vector2) -> PackedFloat32Array:
-	var result := PackedFloat32Array()
-	result.resize(GRID_SIZE * GRID_SIZE)
-	result.fill(-1.0)
-	for segment in rivers:
-		var a: Vector2 = segment[0] - origin
-		var b: Vector2 = segment[1] - origin
-		var half_width: float = segment[2]
-		var reach := half_width + 64.0
-		var low := Vector2i(((a.min(b) - Vector2.ONE * reach) / CELL_SIZE).floor()).max(Vector2i.ZERO)
-		var high := Vector2i(((a.max(b) + Vector2.ONE * reach) / CELL_SIZE).ceil()).min(Vector2i.ONE * (GRID_SIZE - 1))
-		for y in range(low.y, high.y + 1):
-			for x in range(low.x, high.x + 1):
-				var p := Vector2(x, y) * CELL_SIZE
-				var distance := p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b))
-				var i := y * GRID_SIZE + x
-				result[i] = maxf(result[i], (half_width - distance) / 64.0)
-	return result
-
-
-# Areia só perto do mar ou de lagos, e apenas em terreno baixo.
-func _build_beach(heights: PackedFloat32Array) -> PackedFloat32Array:
-	var distance := PackedFloat32Array()
-	distance.resize(heights.size())
-	for i in heights.size():
-		distance[i] = 0.0 if heights[i] < SEA_LEVEL else 1000.0
-	# Transformada de distância em duas passadas.
-	for direction in [1, -1]:
-		for k in GRID_SIZE:
-			var y: int = k if direction == 1 else GRID_SIZE - 1 - k
-			for j in GRID_SIZE:
-				var x: int = j if direction == 1 else GRID_SIZE - 1 - j
-				var i := y * GRID_SIZE + x
-				var best := distance[i]
-				var px: int = x - direction
-				var py: int = y - direction
-				if px >= 0 and px < GRID_SIZE:
-					best = minf(best, distance[i - direction] + 1.0)
-				if py >= 0 and py < GRID_SIZE:
-					best = minf(best, distance[py * GRID_SIZE + x] + 1.0)
-					for dx in [-1, 1]:
-						if x + dx >= 0 and x + dx < GRID_SIZE:
-							best = minf(best, distance[py * GRID_SIZE + x + dx] + 1.414)
-				distance[i] = best
-	var result := PackedFloat32Array()
-	result.resize(heights.size())
-	for i in heights.size():
-		result[i] = clampf(minf(
-			BEACH_CELLS - distance[i],
-			(SEA_LEVEL + BEACH_HEIGHT - heights[i]) * 40.0), -1.0, 1.0)
-	return result
-
-
-# Interpolação bilinear, igual à filtragem da textura no shader.
-func _sample_grid(values: PackedFloat32Array, local_position: Vector2) -> float:
-	var p := ((local_position - GRID_ORIGIN) / CELL_SIZE).clamp(Vector2.ZERO, Vector2.ONE * (GRID_SIZE - 1))
-	var x := mini(int(p.x), GRID_SIZE - 2)
-	var y := mini(int(p.y), GRID_SIZE - 2)
-	var i := y * GRID_SIZE + x
-	return lerpf(
-		lerpf(values[i], values[i + 1], p.x - x),
-		lerpf(values[i + GRID_SIZE], values[i + GRID_SIZE + 1], p.x - x),
-		p.y - y
-	)
-
-
-func get_elevation(local_position: Vector2) -> float:
-	return _sample_grid(elevations, local_position)
-
-
-func get_surface(local_position: Vector2) -> SurfaceType:
-	var elevation := get_elevation(local_position)
-
-	if elevation < SEA_LEVEL:
-		return SurfaceType.WATER
-
-	if _sample_grid(river, local_position) > 0.0:
-		var cell := Vector2i(((local_position - GRID_ORIGIN) / CELL_SIZE).round()).clamp(Vector2i.ZERO, Vector2i.ONE * (GRID_SIZE - 1))
-		return SurfaceType.LAKE if lake[cell.y * GRID_SIZE + cell.x] == 1 else SurfaceType.RIVER
-
-	if _sample_grid(beach, local_position) > 0.0:
-		return SurfaceType.BEACH
-
-	if elevation > HIGHLAND_LEVEL:
-		return SurfaceType.HIGHLAND
-
-	var humidity := _sample_grid(moisture, local_position)
-
-	if humidity > FOREST_LEVEL:
-		return SurfaceType.FOREST
-
-	if humidity < 0.30:
-		return SurfaceType.LOWLAND
-
-	return SurfaceType.GRASSLAND

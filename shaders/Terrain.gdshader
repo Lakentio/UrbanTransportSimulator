@@ -6,6 +6,7 @@ varying vec2 world_position;
 uniform sampler2D map_data : filter_linear, repeat_disable;
 uniform vec2 map_origin;
 uniform float cell_size = 32.0;
+uniform float shade_strength = 2.2;
 
 void vertex() {
 	world_position = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;
@@ -40,7 +41,7 @@ void fragment() {
 		float east = texture(map_data, uv + vec2(texel.x * 2.0, 0.0)).r;
 		float north = texture(map_data, uv - vec2(0.0, texel.y * 2.0)).r;
 		float south = texture(map_data, uv + vec2(0.0, texel.y * 2.0)).r;
-		color *= 1.0 + clamp(((east - west) + (south - north)) * 2.2, -0.22, 0.20);
+		color *= 1.0 + clamp(((east - west) + (south - north)) * shade_strength, -0.22, 0.20);
 		// Topos mais claros, fundos mais escuros.
 		color *= 1.0 + clamp(elevation - 0.1, -0.2, 0.4) * 0.3;
 	}

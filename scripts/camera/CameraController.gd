@@ -8,7 +8,7 @@ extends Camera2D
 var dragging := false
 
 func _ready() -> void:
-	position = Vector2.ZERO
+	position = TerrainDataModel.region_center(Vector2i(8, 8))
 	zoom = Vector2.ONE
 	make_current()
 	
@@ -16,8 +16,8 @@ func _process(delta: float) -> void:
 	var direction := Input.get_vector("camera_left", "camera_right", "camera_up", "camera_down")
 	
 	position += direction * movement_speed * delta / zoom.x
-	var half := TerrainDataModel.MAP_SIZE / 2.0
-	position = position.clamp(Vector2(-half, -half), Vector2(half, half))
+	var limit := TerrainDataModel.WORLD_RECT
+	position = position.clamp(limit.position, limit.end)
 	
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:

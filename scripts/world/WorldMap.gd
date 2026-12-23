@@ -30,16 +30,23 @@ func _ready() -> void:
 	highlight.size = Vector2.ONE * VIEW_SIZE / TerrainDataModel.REGIONS
 	panel.add_child(highlight)
 
+	label.text = "Gerando mundo..."
+	hydrology.generated.connect(_on_world_generated)
+
+
+func _on_world_generated() -> void:
 	panel.texture = _build_texture()
-	terrain_data.region_generated.connect(_refresh)
-	_refresh()
 
 
-func _refresh() -> void:
+func _process(_delta: float) -> void:
+	var camera := get_viewport().get_camera_2d()
+	if camera == null or panel.texture == null:
+		return
+	var region := TerrainDataModel.region_coords(camera.position)
 	var landscape := TerrainDataModel.landscape_name(
-		TerrainDataModel.region_center(terrain_data.region), terrain_data.world_seed)
-	label.text = "Região %d, %d: %s  |  M: mapa do mundo" % [terrain_data.region.x + 1, terrain_data.region.y + 1, landscape]
-	highlight.position = Vector2(terrain_data.region) * highlight.size
+		TerrainDataModel.region_center(region), terrain_data.world_seed)
+	label.text = "Região %d, %d: %s  |  M: mapa do mundo" % [region.x + 1, region.y + 1, landscape]
+	highlight.position = Vector2(region) * highlight.size
 
 
 func _build_texture() -> ImageTexture:
@@ -66,7 +73,7 @@ func _build_texture() -> ImageTexture:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M and panel.texture != null:
 		panel.visible = not panel.visible
 		panel.position = (get_viewport().get_visible_rect().size - panel.size) / 2.0
 
@@ -76,8 +83,7 @@ func _on_map_input(event: InputEvent) -> void:
 		panel.accept_event()
 		var coords := Vector2i(event.position / highlight.size)
 		panel.visible = false
-		label.text = "Gerando região..."
-		await get_tree().process_frame
-		await get_tree().process_frame
-		hydrology.go_to_region(coords)
-		$"../SelectionMarker".visible = false
+		# Vai direto ao ponto clicado; os blocos aparecem conforme ficam prontos.
+		var world_position: Vector2 = TerrainDataModel.WORLD_RECT.position \
+			+ event.position / panel.size * TerrainDataModel.WORLD_SIZE
+		get_viewport().get_camera_2d().position = world_position
