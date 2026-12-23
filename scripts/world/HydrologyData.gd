@@ -60,6 +60,7 @@ func _exit_tree() -> void:
 
 
 func generate_world() -> void:
+	TerrainDataModel.prepare_noise(terrain_data.world_seed)
 	_sample_world()
 	_find_sea()
 	_fill_depressions()

@@ -57,56 +57,56 @@ static func hash_value(p: Vector2, seed: int) -> float:
 	return float(h) / 4294967296.0
 
 
-# Ruído contínuo interpolado.
+# Ruído nativo (FastNoiseLite). Os objetos são criados uma vez por semente,
+# antes das threads, e depois são apenas lidos.
+static var _single := {} # semente -> ruído de uma oitava
+static var _fractal := {} # semente -> ruído de 5 oitavas
+
+
+static func prepare_noise(seed: int) -> void:
+	if _single.has(seed):
+		return
+	var single := _new_noise(seed)
+	single.fractal_type = FastNoiseLite.FRACTAL_NONE
+	var fractal := _new_noise(seed)
+	fractal.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fractal.fractal_octaves = 5
+	fractal.fractal_lacunarity = 2.0
+	fractal.fractal_gain = 0.5
+	_fractal[seed] = fractal
+	_single[seed] = single
+
+
+static func _new_noise(seed: int) -> FastNoiseLite:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_VALUE
+	noise.frequency = 1.0
+	noise.seed = seed
+	return noise
+
+
+# As três funções devolvem valores na mesma faixa das antigas (0 a ~1),
+# para que mar, mata e montanhas continuem com os mesmos limites.
 static func value_noise(p: Vector2, seed: int) -> float:
-	var cell := Vector2(floorf(p.x), floorf(p.y))
-	var local := p - cell
-
-	local = local * local * (Vector2(3.0, 3.0) - 2.0 * local)
-
-	var a := hash_value(cell, seed)
-	var b := hash_value(cell + Vector2(1.0, 0.0), seed)
-	var c := hash_value(cell + Vector2(0.0, 1.0), seed)
-	var d := hash_value(cell + Vector2(1.0, 1.0), seed)
-
-	return lerpf(
-		lerpf(a, b, local.x),
-		lerpf(c, d, local.x),
-		local.y
-	)
+	var noise: FastNoiseLite = _single[seed]
+	return noise.get_noise_2dv(p) * 0.5 + 0.5
 
 
-# Ruído em múltiplas escalas.
 static func fbm(p: Vector2, seed: int) -> float:
+	var noise: FastNoiseLite = _fractal[seed]
+	# 0.96875 é a soma das amplitudes: 1/2 + 1/4 + ... + 1/32.
+	return (noise.get_noise_2dv(p) * 0.5 + 0.5) * 0.96875
+
+
+static func ridged_fbm(p: Vector2, seed: int) -> float:
+	var noise: FastNoiseLite = _single[seed]
 	var result := 0.0
 	var amplitude := 0.5
 	var point := p
 
 	for i in range(5):
-		result += value_noise(point, seed) * amplitude
-
-		point *= 2.0
-		amplitude *= 0.5
-
-	return result
-	
-
-static func ridged_fbm(p: Vector2, seed: int) -> float:
-	var result: float = 0.0
-	var amplitude: float = 0.5
-	var point: Vector2 = p
-
-	for i in range(5):
-		var noise_value: float = value_noise(point, seed)
-
-		var ridge: float = 1.0 - abs(
-			2.0 * noise_value - 1.0
-		)
-
-		ridge = pow(ridge, 2.0)
-
-		result += ridge * amplitude
-
+		var ridge := 1.0 - absf(noise.get_noise_2dv(point))
+		result += ridge * ridge * amplitude
 		point *= 2.0
 		amplitude *= 0.5
 
