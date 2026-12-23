@@ -10,6 +10,10 @@
 
 [ext_resource type="Script" path="res://scripts/world/Vegetation.gd" id="8_veg"]
 
+[ext_resource type="Script" path="res://scripts/infrastructure/RoadNetwork.gd" id="9_net"]
+[ext_resource type="Script" path="res://scripts/infrastructure/RoadRenderer.gd" id="10_ren"]
+[ext_resource type="Script" path="res://scripts/infrastructure/RoadTool.gd" id="11_tool"]
+
 [node name="World" type="Node2D" unique_id=1142461105]
 script = ExtResource("1_6eebf")
 
@@ -24,6 +28,15 @@ script = ExtResource("1_5qbjp")
 
 [node name="Vegetation" type="Node2D" parent="."]
 script = ExtResource("8_veg")
+
+[node name="RoadNetwork" type="Node" parent="."]
+script = ExtResource("9_net")
+
+[node name="Roads" type="Node2D" parent="."]
+script = ExtResource("10_ren")
+
+[node name="RoadTool" type="Node2D" parent="."]
+script = ExtResource("11_tool")
 
 [node name="SelectionMarker" type="Node2D" parent="." unique_id=1351112433]
 script = ExtResource("3_gbddb")
