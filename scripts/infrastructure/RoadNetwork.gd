@@ -103,10 +103,12 @@ func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.
 	var last := snap(end, radius)
 	if first.position.distance_to(last.position) < MIN_LENGTH:
 		return created
+	# Uma reta continua reta mesmo que uma ponta seja puxada para um nó.
+	var straight := control.distance_to((start + end) / 2.0) < 0.5
 	var a := _anchor_node(first)
 	# A divisão acima pode ter trocado o segmento sob a outra ponta.
 	var b := _anchor_node(snap(last.position, maxf(radius, 1.0)))
-	_connect(a, control, b, created, 0)
+	_connect(a, control, b, created, 0, straight)
 	for id in [a, b]:
 		if nodes.has(id) and nodes[id].segments.is_empty():
 			nodes.erase(id)
@@ -122,18 +124,20 @@ func _anchor_node(anchor: Dictionary) -> int:
 
 
 # Liga dois nós, parando no primeiro cruzamento e continuando dali.
-func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int) -> void:
+func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int, straight: bool) -> void:
 	if a == b:
 		return
 	var start: Vector2 = nodes[a].position
 	var end: Vector2 = nodes[b].position
+	if straight:
+		control = (start + end) / 2.0
 	var hit := _first_crossing(curve_points(start, control, end)) if depth < 32 else {}
 	if not hit.is_empty():
 		var middle_node := split_segment(hit.segment, hit.segment_t)
 		if middle_node != a and middle_node != b:
 			# Controles das duas metades (divisão de De Casteljau).
-			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1)
-			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1)
+			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1, straight)
+			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1, straight)
 			return
 	var middle := point_at(start, control, end, 0.5)
 	for id in nodes[a].segments:

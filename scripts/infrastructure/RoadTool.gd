@@ -1,14 +1,14 @@
 extends Node2D
 
-# Clique marca o início; clicar de novo faz uma via reta. Para curvar, segure o
-# botão no ponto final, arraste e solte.
-# R constrói, X apaga, G liga/desliga a grade, Shift desliga os encaixes,
-# botão direito cancela e ESC sai.
+# O mouse sempre controla o nó final da via.
+# Reta: clique no início e no fim. Curva: clique no início, no ponto da dobra e
+# no fim; saindo de uma ponta solta, a dobra é automática.
+# R reta, C curva, X apaga, G liga/desliga a grade, Shift desliga os encaixes,
+# botão direito volta um passo e ESC sai.
 
 enum Mode { NONE, BUILD, DELETE }
 
 const SNAP_PIXELS: float = 16.0
-const DRAG_PIXELS: float = 10.0 # menos que isso é um clique, não um arrasto
 const WIDTH: float = 24.0
 const GRID_CELL: float = 64.0
 const GRID_PIXELS: float = 28.0 # espaçamento mínimo da grade na tela
@@ -24,10 +24,9 @@ const GRID_COLOR := Color(1.0, 1.0, 1.0, 0.16)
 
 var mode := Mode.NONE
 var grid_enabled := true
+var curved := false
 var _start := {} # ponta inicial (ver RoadNetwork.snap)
-var _end := {} # ponta final, enquanto o botão está pressionado
-var _dragging := false
-var _press := Vector2.ZERO
+var _bend = null # ponto da dobra escolhido com o segundo clique (Vector2)
 var _mouse := Vector2.ZERO
 var _label := Label.new()
 var _info := Label.new()
@@ -55,17 +54,17 @@ func _set_mode(value: Mode) -> void:
 
 func _cancel() -> void:
 	_start = {}
-	_end = {}
-	_dragging = false
+	_bend = null
 	_info.text = ""
 	queue_redraw()
 
 
 func _update_label() -> void:
 	_label.text = [
-		"R: construir estrada  |  X: apagar",
-		"Clique: reta  |  Arraste no fim: curva  |  G: grade (%s)  |  Shift: livre  |  ESC: sair"
-			% ("ligada" if grid_enabled else "desligada"),
+		"R: estrada reta  |  C: estrada curva  |  X: apagar",
+		"%s  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
+			"Curva: início, dobra, fim" if curved else "Reta: início, fim",
+			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
 
@@ -134,7 +133,7 @@ func _snap_point(position: Vector2) -> Dictionary:
 	if not anchor.has("guide"):
 		if grid_enabled:
 			point = position.snappedf(_grid_cell())
-		elif not _start.is_empty():
+		elif not _start.is_empty() and (not curved or _choosing_bend()):
 			point = _snap_angle(position)
 	anchor.position = point
 	return anchor
@@ -150,45 +149,56 @@ func _snap_angle(target: Vector2) -> Vector2:
 	return _start.position + direction * offset.dot(direction)
 
 
-# Controle do arco que sai suavemente de uma via já existente.
-func _smooth_controls(end: Vector2) -> Array[Vector2]:
-	var controls: Array[Vector2] = []
+# Saindo de uma ponta solta, a curva continua a via sem quina.
+func _is_dead_end_start() -> bool:
+	return _start.node >= 0 and network.nodes[_start.node].segments.size() == 1
+
+
+# Curva aguardando o clique que define a dobra.
+func _choosing_bend() -> bool:
+	return curved and _bend == null and not _start.is_empty() and not _is_dead_end_start()
+
+
+# Controle do arco que sai tangente à via e termina exatamente em `end`.
+func _tangent_control(end: Vector2) -> Variant:
 	var offset: Vector2 = end - _start.position
 	for direction in network.exit_directions(_start):
 		var forward := direction.dot(offset)
-		if forward > offset.length() * cos(MAX_TURN / 2.0):
-			controls.append(_start.position + direction * offset.length_squared() / (2.0 * forward))
-	return controls
+		if forward > 0.001:
+			return _start.position + direction * offset.length_squared() / (2.0 * forward)
+	return null
 
 
-# O trecho que seria construído agora: {end, control, valid, smooth}.
+# O trecho que seria construído agora: {end, control, valid}.
 func _plan() -> Dictionary:
 	var start: Vector2 = _start.position
-	var end: Vector2 = _end.position if not _end.is_empty() else _snap_point(_mouse).position
-	var middle := (start + end) / 2.0
-	var control := middle
-	var smooth := false
-	if _dragging:
-		# A curva passa pelo mouse.
-		control = _mouse * 2.0 - middle
-		var radius := _pixel() * SNAP_PIXELS
-		if not Input.is_key_pressed(KEY_SHIFT):
-			if Geometry2D.get_closest_point_to_segment(_mouse, start, end).distance_to(_mouse) < radius:
-				control = middle
-			# Ímã: perto da curva sem quina, encaixa nela.
-			for candidate in _smooth_controls(end):
-				if _mouse.distance_to((candidate + middle) / 2.0) < radius * 1.5:
-					control = candidate
-					smooth = true
+	var end: Vector2 = _snap_point(_mouse).position
+	var control := (start + end) / 2.0
+	var possible := true
+	if curved:
+		if _bend != null:
+			control = _bend
+		else:
+			var tangent = _tangent_control(end)
+			if tangent == null:
+				possible = false
+			else:
+				control = tangent
 	var turn := absf((control - start).angle_to(end - control))
-	var valid := start.distance_to(end) >= RoadNetwork.MIN_LENGTH and turn <= MAX_TURN
-	return {"end": end, "control": control, "valid": valid, "smooth": smooth}
+	var valid := possible and start.distance_to(end) >= RoadNetwork.MIN_LENGTH and turn <= MAX_TURN
+	return {"end": end, "control": control, "valid": valid}
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_R:
 			_set_mode(Mode.BUILD)
+			curved = false
+			_update_label()
+		elif event.keycode == KEY_C:
+			_set_mode(Mode.BUILD)
+			curved = true
+			_update_label()
 		elif event.keycode == KEY_X:
 			_set_mode(Mode.DELETE)
 		elif event.keycode == KEY_ESCAPE:
@@ -202,47 +212,42 @@ func _unhandled_input(event: InputEvent) -> void:
 	_mouse = make_input_local(event).position
 	if mode == Mode.NONE:
 		return
-	if event is InputEventMouseMotion:
-		if not _end.is_empty() and event.position.distance_to(_press) > DRAG_PIXELS:
-			_dragging = true
+	if not event is InputEventMouseButton:
 		return
-	if event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
-		if _start.is_empty():
-			_set_mode(Mode.NONE)
-		else:
-			_cancel()
+	if event.button_index == MOUSE_BUTTON_RIGHT:
+		if event.pressed:
+			if _bend != null:
+				_bend = null
+			elif not _start.is_empty():
+				_cancel()
+			else:
+				_set_mode(Mode.NONE)
 	elif event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			_press = event.position
-			_on_press()
-		else:
-			_on_release()
+			_on_click()
 	else:
 		return # a roda do mouse continua com a câmera
 	get_viewport().set_input_as_handled()
 	queue_redraw()
 
 
-func _on_press() -> void:
+func _on_click() -> void:
 	if mode == Mode.DELETE:
 		network.remove_segment(network.find_segment(_mouse, _pixel() * SNAP_PIXELS))
 	elif _start.is_empty():
 		_start = _snap_point(_mouse)
+	elif _choosing_bend():
+		var bend: Vector2 = _snap_point(_mouse).position
+		if bend.distance_to(_start.position) >= RoadNetwork.MIN_LENGTH:
+			_bend = bend
 	else:
-		_end = _snap_point(_mouse)
-
-
-func _on_release() -> void:
-	if _end.is_empty():
-		return
-	var plan := _plan()
-	_end = {}
-	_dragging = false
-	if not plan.valid:
-		return
-	if not network.add_road(_start.position, plan.control, plan.end, 1.0).is_empty():
-		# A próxima via começa onde esta terminou.
-		_start = network.snap(plan.end, 1.0)
+		var plan := _plan()
+		if not plan.valid:
+			return
+		if not network.add_road(_start.position, plan.control, plan.end, 1.0).is_empty():
+			# A próxima via começa onde esta terminou.
+			_start = network.snap(plan.end, 1.0)
+			_bend = null
 
 
 func _draw() -> void:
@@ -257,11 +262,19 @@ func _draw() -> void:
 		return
 	if grid_enabled:
 		_draw_grid(pixel)
-	var anchor := _end if not _end.is_empty() else _snap_point(_mouse)
+	var anchor := _snap_point(_mouse)
 	if anchor.has("guide"):
 		draw_dashed_line(anchor.guide, anchor.position, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
 	if _start.is_empty():
 		draw_circle(anchor.position, WIDTH / 2.0, VALID_COLOR)
+		return
+
+	if _choosing_bend():
+		draw_dashed_line(_start.position, anchor.position, GUIDE_COLOR, pixel * 2.0, pixel * 8.0)
+		draw_circle(_start.position, WIDTH / 2.0, VALID_COLOR)
+		draw_circle(anchor.position, pixel * 6.0, GUIDE_COLOR)
+		_info.text = "clique no ponto da dobra"
+		_info.position = get_viewport().get_canvas_transform() * anchor.position + Vector2(18, 10)
 		return
 
 	var plan := _plan()
@@ -272,11 +285,14 @@ func _draw() -> void:
 	draw_polyline(points, color, WIDTH, true)
 	draw_circle(start, WIDTH / 2.0, color)
 	draw_circle(end, WIDTH / 2.0, color)
+	if _bend != null:
+		draw_dashed_line(start, _bend, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
+		draw_dashed_line(_bend, end, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
 	var length := 0.0
 	for i in points.size() - 1:
 		length += points[i].distance_to(points[i + 1])
 	var turn := rad_to_deg(absf((plan.control - start).angle_to(end - plan.control)))
-	var shape := "reta" if turn < 0.5 else "curva %d°%s" % [roundi(turn), " suave" if plan.smooth else ""]
+	var shape := "reta" if turn < 0.5 else "curva %d°" % roundi(turn)
 	_info.text = "%d m  %s" % [roundi(length), shape] if plan.valid else "curva fechada demais ou via curta"
 	_info.position = get_viewport().get_canvas_transform() * end + Vector2(18, 10)
 
