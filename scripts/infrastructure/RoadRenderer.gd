@@ -20,6 +20,9 @@ const WHITE := Color(0.88, 0.88, 0.86)
 var _layers: Array[Node2D] = []
 var _nodes := {} # id do segmento -> um nó por camada
 var _zoom := 0.0
+var _junctions := {} # id do nó -> ver JunctionBuilder.build
+var _junction_nodes: Array[Node2D] = []
+var _dirty := false
 
 
 func _ready() -> void:
@@ -31,6 +34,8 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _dirty:
+		_rebuild_junctions()
 	var zoom := get_viewport().get_canvas_transform().get_scale().x
 	if is_equal_approx(zoom, _zoom):
 		return
@@ -40,10 +45,13 @@ func _process(_delta: float) -> void:
 	_layers[Layer.CURB].visible = zoom >= DETAIL_ZOOM
 	_layers[Layer.ASPHALT].visible = not far
 	_layers[Layer.MARKS].visible = not far
+	for node in _junction_nodes:
+		node.visible = not far
 	# De longe a largura acompanha o zoom; de perto, só muda ao trocar de nível.
 	if far or was_far:
 		for parts in _nodes.values():
-			parts[Layer.SIDEWALK].queue_redraw()
+			for layer in [Layer.SIDEWALK, Layer.CURB, Layer.ASPHALT]:
+				parts[layer].queue_redraw()
 	for parts in _nodes.values():
 		for line in parts[Layer.MARKS].get_children():
 			line.visible = zoom >= DETAIL_ZOOM
@@ -62,22 +70,69 @@ func _add(id: int) -> void:
 	lines.visible = _zoom >= DETAIL_ZOOM
 	parts[Layer.MARKS].add_child(lines)
 	_nodes[id] = parts
-	_redraw_marks()
+	_dirty = true
 
 
 func _remove(id: int) -> void:
 	for node in _nodes.get(id, []):
 		node.queue_free()
 	_nodes.erase(id)
-	_redraw_marks()
+	_dirty = true
 
 
-# Marcas param antes dos cruzamentos, que mudam quando a rede muda.
-func _redraw_marks() -> void:
+# Uma vez por quadro, depois de qualquer mudança na rede.
+func _rebuild_junctions() -> void:
+	_dirty = false
+	_junctions.clear()
+	for node in _junction_nodes:
+		node.queue_free()
+	_junction_nodes.clear()
+	for id in network.nodes:
+		var junction := JunctionBuilder.build(network, id)
+		if junction.is_empty():
+			continue
+		_junctions[id] = junction
+		for layer in [Layer.SIDEWALK, Layer.CURB, Layer.ASPHALT]:
+			var node := Node2D.new()
+			node.draw.connect(_draw_junction.bind(node, id, layer))
+			node.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
+			_layers[layer].add_child(node)
+			_junction_nodes.append(node)
 	for parts in _nodes.values():
-		parts[Layer.MARKS].queue_redraw()
+		for part in parts:
+			part.queue_redraw()
 		for line in parts[Layer.MARKS].get_children():
 			line.queue_redraw()
+
+
+func _draw_junction(node: Node2D, id: int, layer: int) -> void:
+	if not _junctions.has(id) or not network.nodes.has(id):
+		return
+	var widest: RoadType = null
+	for segment in network.nodes[id].segments:
+		var type: RoadType = network.segments[segment].type
+		if widest == null or type.total_width() > widest.total_width():
+			widest = type
+	var half: Callable
+	var color: Color
+	match layer:
+		Layer.SIDEWALK:
+			half = func(t: RoadType): return t.total_width() / 2.0
+			color = widest.sidewalk_color
+		Layer.CURB:
+			half = func(t: RoadType): return t.asphalt_width / 2.0 + CURB_WIDTH
+			color = widest.curb_color
+		_:
+			half = func(t: RoadType): return t.asphalt_width / 2.0
+			color = widest.asphalt_color
+	var outline := JunctionBuilder.polygon(network, id, _junctions[id], half)
+	# Em casos muito agudos o contorno pode se cruzar: cai num círculo.
+	if Geometry2D.triangulate_polygon(outline).is_empty():
+		node.draw_circle(network.nodes[id].position, half.call(widest), color)
+		return
+	node.draw_colored_polygon(outline, color)
+	outline.append(outline[0])
+	node.draw_polyline(outline, color, 0.3, true) # suaviza a borda
 
 
 func _draw_part(node: Node2D, id: int, layer: int) -> void:
@@ -86,18 +141,28 @@ func _draw_part(node: Node2D, id: int, layer: int) -> void:
 	var segment: Dictionary = network.segments[id]
 	var type: RoadType = segment.type
 	var points: PackedVector2Array = segment.points
+	var far := _zoom > 0.0 and _zoom < FAR_ZOOM
+	var caps := [true, true]
+	if layer != Layer.MARKS and not far:
+		var from := _setback(segment.a, id)
+		var to := _setback(segment.b, id)
+		points = _cut(points, from, to)
+		# Ponta redonda só em via sem saída; nos encontros o miolo cobre.
+		caps = [network.nodes[segment.a].segments.size() == 1, network.nodes[segment.b].segments.size() == 1]
+		if points.size() < 2:
+			return
 	match layer:
 		Layer.SIDEWALK:
-			if _zoom > 0.0 and _zoom < FAR_ZOOM:
-				_band(node, points, maxf(type.asphalt_width, type.far_pixels / _zoom), type.far_color)
+			if far:
+				_band(node, points, maxf(type.asphalt_width, type.far_pixels / _zoom), type.far_color, caps)
 			else:
-				_band(node, points, type.total_width(), type.sidewalk_color)
+				_band(node, points, type.total_width(), type.sidewalk_color, caps)
 		Layer.CURB:
-			_band(node, points, type.asphalt_width + CURB_WIDTH * 2.0, type.curb_color)
+			_band(node, points, type.asphalt_width + CURB_WIDTH * 2.0, type.curb_color, caps)
 		Layer.ASPHALT:
-			_band(node, points, type.asphalt_width, type.asphalt_color)
+			_band(node, points, type.asphalt_width, type.asphalt_color, caps)
 		Layer.MARKS:
-			var middle := _trimmed(segment)
+			var middle := _trimmed(id)
 			if type.median_width > 0.0 and middle.size() > 1:
 				node.draw_polyline(middle, MEDIAN_COLOR, type.median_width, true)
 
@@ -107,7 +172,7 @@ func _draw_lines(node: Node2D, id: int) -> void:
 		return
 	var segment: Dictionary = network.segments[id]
 	var type: RoadType = segment.type
-	var points := _trimmed(segment)
+	var points := _trimmed(id)
 	if points.size() < 2:
 		return
 	if type.median_width > 0.0:
@@ -122,38 +187,40 @@ func _draw_lines(node: Node2D, id: int) -> void:
 			_line(node, _offset(points, (type.asphalt_width / 2.0 - type.parking_width) * side), WHITE, false)
 
 
-func _band(node: Node2D, points: PackedVector2Array, width: float, color: Color) -> void:
+func _band(node: Node2D, points: PackedVector2Array, width: float, color: Color, caps: Array) -> void:
 	node.draw_polyline(points, color, width, true)
-	node.draw_circle(points[0], width / 2.0, color)
-	node.draw_circle(points[points.size() - 1], width / 2.0, color)
+	if caps[0]:
+		node.draw_circle(points[0], width / 2.0, color)
+	if caps[1]:
+		node.draw_circle(points[points.size() - 1], width / 2.0, color)
 
 
-# Quanto recuar num nó: metade da via mais larga, se for um cruzamento.
-func _setback(node: int) -> float:
-	var ids: Array = network.nodes[node].segments
-	if ids.size() < 3:
-		return 0.0
-	var widest := 0.0
-	for id in ids:
-		widest = maxf(widest, network.segments[id].type.total_width())
-	return widest / 2.0
+func _setback(node: int, segment: int) -> float:
+	return _junctions[node].setbacks[segment] if _junctions.has(node) else 0.0
 
 
-# Os pontos do segmento sem os trechos dentro dos cruzamentos.
-func _trimmed(segment: Dictionary) -> PackedVector2Array:
-	var points: PackedVector2Array = segment.points
-	var length := 0.0
-	for i in points.size() - 1:
-		length += points[i].distance_to(points[i + 1])
-	var from := _setback(segment.a)
-	var to := length - _setback(segment.b)
+# Marcas param antes dos cruzamentos e das transições; numa dobra simples, não.
+func _trimmed(id: int) -> PackedVector2Array:
+	var segment: Dictionary = network.segments[id]
+	var cuts := []
+	for node in [segment.a, segment.b]:
+		var ids: Array = network.nodes[node].segments
+		var stops: bool = ids.size() > 2 or ids.any(func(other):
+			return network.segments[other].type != segment.type)
+		cuts.append(_setback(node, id) if stops else 0.0)
+	return _cut(segment.points, cuts[0], cuts[1])
+
+
+# A polilinha sem `from` metros no começo e `end_cut` no fim.
+func _cut(points: PackedVector2Array, from: float, end_cut: float) -> PackedVector2Array:
+	var to := RoadGeometry.length(points) - end_cut
 	var result := PackedVector2Array()
 	var walked := 0.0
 	for i in points.size() - 1:
 		var step := points[i].distance_to(points[i + 1])
 		var low := maxf(from, walked)
 		var high := minf(to, walked + step)
-		if high > low:
+		if high - low > 0.001:
 			if result.is_empty():
 				result.append(points[i].lerp(points[i + 1], (low - walked) / step))
 			result.append(points[i].lerp(points[i + 1], (high - walked) / step))
