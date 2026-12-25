@@ -4,14 +4,15 @@ extends Node
 # Dados das vias: nós e segmentos curvos (Bézier quadrática), em coordenadas
 # do mundo. Não sabe nada sobre desenho.
 
-const SAMPLE_LENGTH: float = 16.0
-const MIN_LENGTH: float = 32.0
+const SAMPLE_LENGTH: float = 8.0
+const MIN_LENGTH: float = 12.0
+const LOCAL: RoadType = preload("res://resources/roads/local.tres")
 
 signal segment_added(id: int)
 signal segment_removed(id: int)
 
 var nodes := {} # id -> {position: Vector2, segments: Array[int]}
-var segments := {} # id -> {a: int, b: int, control: Vector2, points: PackedVector2Array}
+var segments := {} # id -> {a: int, b: int, control: Vector2, points: PackedVector2Array, type: RoadType}
 var _next_id := 1
 
 
@@ -97,7 +98,8 @@ func exit_directions(anchor: Dictionary) -> Array[Vector2]:
 
 # Cria uma via, dividindo as que ela tocar ou cruzar.
 # Devolve os segmentos criados (vazio se for curta demais ou repetida).
-func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.0) -> Array[int]:
+func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.0,
+		type: RoadType = LOCAL) -> Array[int]:
 	var created: Array[int] = []
 	var first := snap(start, radius)
 	var last := snap(end, radius)
@@ -108,7 +110,7 @@ func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.
 	var a := _anchor_node(first)
 	# A divisão acima pode ter trocado o segmento sob a outra ponta.
 	var b := _anchor_node(snap(last.position, maxf(radius, 1.0)))
-	_connect(a, control, b, created, 0, straight)
+	_connect(a, control, b, created, 0, straight, type)
 	for id in [a, b]:
 		if nodes.has(id) and nodes[id].segments.is_empty():
 			nodes.erase(id)
@@ -124,7 +126,8 @@ func _anchor_node(anchor: Dictionary) -> int:
 
 
 # Liga dois nós, parando no primeiro cruzamento e continuando dali.
-func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int, straight: bool) -> void:
+func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
+		straight: bool, type: RoadType) -> void:
 	if a == b:
 		return
 	var start: Vector2 = nodes[a].position
@@ -136,8 +139,8 @@ func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
 		var middle_node := split_segment(hit.segment, hit.segment_t)
 		if middle_node != a and middle_node != b:
 			# Controles das duas metades (divisão de De Casteljau).
-			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1, straight)
-			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1, straight)
+			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1, straight, type)
+			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1, straight, type)
 			return
 	var middle := point_at(start, control, end, 0.5)
 	for id in nodes[a].segments:
@@ -145,7 +148,7 @@ func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
 		if (other.a == b or other.b == b) and middle.distance_to(point_at(
 				nodes[other.a].position, other.control, nodes[other.b].position, 0.5)) < MIN_LENGTH:
 			return
-	created.append(_add_segment(a, control, b))
+	created.append(_add_segment(a, control, b, type))
 
 
 # Primeiro cruzamento ao longo de `points`, longe das duas pontas.
@@ -187,14 +190,14 @@ func split_segment(id: int, t: float) -> int:
 	nodes[segment.a].segments.erase(id)
 	nodes[segment.b].segments.erase(id)
 	segment_removed.emit(id)
-	_add_segment(segment.a, start.lerp(segment.control, t), middle)
-	_add_segment(middle, segment.control.lerp(end, t), segment.b)
+	_add_segment(segment.a, start.lerp(segment.control, t), middle, segment.type)
+	_add_segment(middle, segment.control.lerp(end, t), segment.b, segment.type)
 	return middle
 
 
-func _add_segment(a: int, control: Vector2, b: int) -> int:
+func _add_segment(a: int, control: Vector2, b: int, type: RoadType) -> int:
 	var id := _take_id()
-	segments[id] = {"a": a, "b": b, "control": control,
+	segments[id] = {"a": a, "b": b, "control": control, "type": type,
 		"points": curve_points(nodes[a].position, control, nodes[b].position)}
 	nodes[a].segments.append(id)
 	nodes[b].segments.append(id)

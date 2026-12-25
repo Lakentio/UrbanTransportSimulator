@@ -31,24 +31,33 @@ func _process(_delta: float) -> void:
 	visible = alpha > 0.01
 
 
+# Raio de uma copa em metros, e onde ficam as árvores de cada grupo. Cada ponto
+# de TREE_SPACING desenha um grupo, para a mata não rarear sem gerar mais pontos.
+const CROWN_RADIUS: float = 6.0
+const CLUSTER: Array[Vector2] = [Vector2(-12, -5), Vector2(4, -12), Vector2(-2, 6), Vector2(13, 8)]
+
+
 # Sombra, copa e um brilho vindo do noroeste, como o relevo.
 func _tree_mesh(points: int, radius: float, inner: float, color: Color) -> ArrayMesh:
 	var vertices := PackedVector2Array()
 	var colors := PackedColorArray()
+	var size := CROWN_RADIUS * radius
 	var layers := [
-		[Vector2(5, 6), radius, Color(0.0, 0.05, 0.0, 0.28)],
-		[Vector2.ZERO, radius, color],
-		[Vector2(-3, -3), radius * 0.55, color.lightened(0.18)],
+		[Vector2(2, 2.4), size, Color(0.0, 0.05, 0.0, 0.28)],
+		[Vector2.ZERO, size, color],
+		[Vector2(-1.2, -1.2), size * 0.55, color.lightened(0.18)],
 	]
-	for layer in layers:
-		for k in points:
-			vertices.append(layer[0])
-			for corner in [k, k + 1]:
-				# Raio alternado cria pontas (pinheiro) quando inner < 1.
-				var r: float = 15.0 * layer[1] * (1.0 if corner % 2 == 0 else inner)
-				vertices.append(layer[0] + Vector2.from_angle(TAU * corner / points) * r)
-			for _i in 3:
-				colors.append(layer[2])
+	for offset in CLUSTER:
+		for layer in layers:
+			var center: Vector2 = offset + layer[0]
+			for k in points:
+				vertices.append(center)
+				for corner in [k, k + 1]:
+					# Raio alternado cria pontas (pinheiro) quando inner < 1.
+					var r: float = layer[1] * (1.0 if corner % 2 == 0 else inner)
+					vertices.append(center + Vector2.from_angle(TAU * corner / points) * r)
+				for _i in 3:
+					colors.append(layer[2])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices

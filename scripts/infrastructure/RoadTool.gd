@@ -9,8 +9,7 @@ extends Node2D
 enum Mode { NONE, BUILD, DELETE }
 
 const SNAP_PIXELS: float = 16.0
-const WIDTH: float = 24.0
-const GRID_CELL: float = 64.0
+const GRID_CELL: float = 8.0 # encaixe; o desenho dobra quando fica apertado
 const GRID_PIXELS: float = 28.0 # espaçamento mínimo da grade na tela
 const ANGLE_STEP: float = PI / 12.0 # 15 graus
 const MAX_TURN: float = PI * 0.75 # curva mais fechada permitida
@@ -23,6 +22,7 @@ const GRID_COLOR := Color(1.0, 1.0, 1.0, 0.16)
 @onready var marker: Node2D = $"../SelectionMarker"
 
 var mode := Mode.NONE
+var road_type: RoadType = RoadNetwork.LOCAL
 var grid_enabled := true
 var curved := false
 var _start := {} # ponta inicial (ver RoadNetwork.snap)
@@ -132,7 +132,7 @@ func _snap_point(position: Vector2) -> Dictionary:
 
 	if not anchor.has("guide"):
 		if grid_enabled:
-			point = position.snappedf(_grid_cell())
+			point = position.snappedf(GRID_CELL)
 		elif not _start.is_empty() and (not curved or _choosing_bend()):
 			point = _snap_angle(position)
 	anchor.position = point
@@ -244,7 +244,7 @@ func _on_click() -> void:
 		var plan := _plan()
 		if not plan.valid:
 			return
-		if not network.add_road(_start.position, plan.control, plan.end, 1.0).is_empty():
+		if not network.add_road(_start.position, plan.control, plan.end, 1.0, road_type).is_empty():
 			# A próxima via começa onde esta terminou.
 			_start = network.snap(plan.end, 1.0)
 			_bend = null
@@ -256,22 +256,23 @@ func _draw() -> void:
 	if mode == Mode.DELETE:
 		var id := network.find_segment(_mouse, pixel * SNAP_PIXELS)
 		if id >= 0:
-			draw_polyline(network.segments[id].points, INVALID_COLOR, WIDTH, true)
+			draw_polyline(network.segments[id].points, INVALID_COLOR, network.segments[id].type.total_width(), true)
 		return
 	if mode != Mode.BUILD:
 		return
+	var width := road_type.total_width()
 	if grid_enabled:
 		_draw_grid(pixel)
 	var anchor := _snap_point(_mouse)
 	if anchor.has("guide"):
 		draw_dashed_line(anchor.guide, anchor.position, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
 	if _start.is_empty():
-		draw_circle(anchor.position, WIDTH / 2.0, VALID_COLOR)
+		draw_circle(anchor.position, width / 2.0, VALID_COLOR)
 		return
 
 	if _choosing_bend():
 		draw_dashed_line(_start.position, anchor.position, GUIDE_COLOR, pixel * 2.0, pixel * 8.0)
-		draw_circle(_start.position, WIDTH / 2.0, VALID_COLOR)
+		draw_circle(_start.position, width / 2.0, VALID_COLOR)
 		draw_circle(anchor.position, pixel * 6.0, GUIDE_COLOR)
 		_info.text = "clique no ponto da dobra"
 		_info.position = get_viewport().get_canvas_transform() * anchor.position + Vector2(18, 10)
@@ -282,9 +283,9 @@ func _draw() -> void:
 	var end: Vector2 = plan.end
 	var color := VALID_COLOR if plan.valid else INVALID_COLOR
 	var points := RoadNetwork.curve_points(start, plan.control, end)
-	draw_polyline(points, color, WIDTH, true)
-	draw_circle(start, WIDTH / 2.0, color)
-	draw_circle(end, WIDTH / 2.0, color)
+	draw_polyline(points, color, width, true)
+	draw_circle(start, width / 2.0, color)
+	draw_circle(end, width / 2.0, color)
 	if _bend != null:
 		draw_dashed_line(start, _bend, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
 		draw_dashed_line(_bend, end, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
