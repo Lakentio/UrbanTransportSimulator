@@ -100,6 +100,7 @@ func _rebuild_junctions() -> void:
 		_junctions[id] = junction
 		for layer in [Layer.SIDEWALK, Layer.CURB, Layer.ASPHALT]:
 			var node := Node2D.new()
+			node.position = network.nodes[id].position
 			node.draw.connect(_draw_junction.bind(node, id, layer))
 			node.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
 			_layers[layer].add_child(node)
@@ -132,10 +133,10 @@ func _draw_junction(node: Node2D, id: int, layer: int) -> void:
 			half = func(t: RoadType): return t.asphalt_width / 2.0
 			color = widest.asphalt_color
 	var outline := JunctionBuilder.polygon(network, id, _junctions[id], half)
-	# Em casos muito agudos o contorno pode se cruzar: cai num círculo.
+	# Em casos muito apertados o contorno pode se cruzar: usa o envoltório.
 	if Geometry2D.triangulate_polygon(outline).is_empty():
-		node.draw_circle(network.nodes[id].position, half.call(widest), color)
-		return
+		outline = Geometry2D.convex_hull(outline)
+		outline.remove_at(outline.size() - 1) # o último repete o primeiro
 	node.draw_colored_polygon(outline, color)
 	outline.append(outline[0])
 	node.draw_polyline(outline, color, 0.3, true) # suaviza a borda

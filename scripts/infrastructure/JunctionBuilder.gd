@@ -5,6 +5,8 @@ class_name JunctionBuilder
 
 const FILLET: float = 4.0 # folga da esquina, em metros
 const CURVE_STEPS: int = 10
+# Vias quase alinhadas não formam esquina: as bordas só se cruzam ao acaso.
+const STRAIGHT: float = PI - 0.15
 
 
 # {segments, setbacks: {id: metros}}, ou {} se o nó não precisa de miolo
@@ -31,13 +33,12 @@ static func build(net: RoadNetwork, node: int) -> Dictionary:
 		var b: int = ids[(i + 1) % ids.size()]
 		var da: Vector2 = _sample(net, a, node, 0.0)[1]
 		var db: Vector2 = _sample(net, b, node, 0.0)[1]
+		if absf(da.angle_to(db)) > STRAIGHT:
+			continue
 		var corner = Geometry2D.line_intersects_line(
 			center + da.orthogonal() * -net.segments[a].type.total_width() / 2.0, da,
 			center + db.orthogonal() * net.segments[b].type.total_width() / 2.0, db)
 		if corner == null or corner.distance_to(center) > wide * 6.0:
-			continue
-		# Continuação quase reta não precisa de recuo.
-		if ids.size() == 2 and absf(da.angle_to(db)) > PI - 0.05:
 			continue
 		setbacks[a] = maxf(setbacks[a], (corner - center).dot(da) + FILLET)
 		setbacks[b] = maxf(setbacks[b], (corner - center).dot(db) + FILLET)
@@ -53,6 +54,8 @@ static func build(net: RoadNetwork, node: int) -> Dictionary:
 
 
 # Contorno do miolo para uma camada; `half` devolve a meia largura do tipo.
+# Os pontos são relativos ao nó: longe da origem do mundo, a precisão não
+# bastaria para triangular o polígono.
 static func polygon(net: RoadNetwork, node: int, junction: Dictionary, half: Callable) -> PackedVector2Array:
 	var ids: Array = junction.segments
 	var center: Vector2 = net.nodes[node].position
@@ -60,7 +63,8 @@ static func polygon(net: RoadNetwork, node: int, junction: Dictionary, half: Cal
 	for id in ids:
 		var sample := _sample(net, id, node, junction.setbacks[id])
 		var side: Vector2 = sample[1].orthogonal() * -float(half.call(net.segments[id].type))
-		ends.append([sample[0] - side, sample[0] + side, sample[1]])
+		var point: Vector2 = sample[0] - center
+		ends.append([point - side, point + side, sample[1]])
 
 	var outline := PackedVector2Array()
 	for i in ids.size():
@@ -70,7 +74,8 @@ static func polygon(net: RoadNetwork, node: int, junction: Dictionary, half: Cal
 		var start: Vector2 = from[1]
 		var end: Vector2 = to[0]
 		var corner = Geometry2D.line_intersects_line(start, from[2], end, to[2])
-		if corner == null or corner.distance_to(center) > start.distance_to(center) + end.distance_to(center):
+		if corner == null or absf(from[2].angle_to(to[2])) > STRAIGHT \
+				or corner.length() > start.length() + end.length():
 			corner = (start + end) / 2.0
 		for k in CURVE_STEPS + 1:
 			_append(outline, RoadGeometry.point_at(start, corner, end, float(k) / CURVE_STEPS))
