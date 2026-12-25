@@ -291,7 +291,7 @@ func _draw() -> void:
 	var start: Vector2 = _start.position
 	var end: Vector2 = plan.end
 	var color := VALID_COLOR if plan.valid else INVALID_COLOR
-	var points := RoadNetwork.curve_points(start, plan.control, end)
+	var points := RoadGeometry.curve_points(start, plan.control, end)
 	draw_polyline(points, color, width, true)
 	draw_circle(start, width / 2.0, color)
 	draw_circle(end, width / 2.0, color)

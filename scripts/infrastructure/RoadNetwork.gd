@@ -18,15 +18,6 @@ var segments := {} # id -> {a: int, b: int, control: Vector2, points: PackedVect
 var _next_id := 1
 
 
-static func curve_points(start: Vector2, control: Vector2, end: Vector2) -> PackedVector2Array:
-	var steps := maxi(1, ceili((start.distance_to(control) + control.distance_to(end)) / SAMPLE_LENGTH))
-	var points := PackedVector2Array()
-	for i in steps + 1:
-		var t := float(i) / steps
-		points.append(start.lerp(control, t).lerp(control.lerp(end, t), t))
-	return points
-
-
 # Nó mais próximo dentro do raio, ou -1.
 func find_node(position: Vector2, radius: float) -> int:
 	var best := -1
@@ -51,10 +42,6 @@ func find_segment(position: Vector2, radius: float) -> int:
 				best = id
 				best_distance = distance
 	return best
-
-
-static func point_at(start: Vector2, control: Vector2, end: Vector2, t: float) -> Vector2:
-	return start.lerp(control, t).lerp(control.lerp(end, t), t)
 
 
 # Onde uma ponta nova se prenderia: num nó, no meio de uma via ou em lugar livre.
@@ -136,7 +123,7 @@ func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
 	var end: Vector2 = nodes[b].position
 	if straight:
 		control = (start + end) / 2.0
-	var hit := _first_crossing(curve_points(start, control, end)) if depth < 32 else {}
+	var hit := _first_crossing(RoadGeometry.curve_points(start, control, end)) if depth < 32 else {}
 	if not hit.is_empty():
 		var middle_node := split_segment(hit.segment, hit.segment_t)
 		if middle_node != a and middle_node != b:
@@ -144,10 +131,10 @@ func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
 			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1, straight, type)
 			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1, straight, type)
 			return
-	var middle := point_at(start, control, end, 0.5)
+	var middle := RoadGeometry.point_at(start, control, end, 0.5)
 	for id in nodes[a].segments:
 		var other: Dictionary = segments[id]
-		if (other.a == b or other.b == b) and middle.distance_to(point_at(
+		if (other.a == b or other.b == b) and middle.distance_to(RoadGeometry.point_at(
 				nodes[other.a].position, other.control, nodes[other.b].position, 0.5)) < MIN_LENGTH:
 			return
 	created.append(_add_segment(a, control, b, type))
@@ -182,7 +169,7 @@ func split_segment(id: int, t: float) -> int:
 	var segment: Dictionary = segments[id]
 	var start: Vector2 = nodes[segment.a].position
 	var end: Vector2 = nodes[segment.b].position
-	var point := point_at(start, segment.control, end, t)
+	var point := RoadGeometry.point_at(start, segment.control, end, t)
 	if point.distance_to(start) < MIN_LENGTH:
 		return segment.a
 	if point.distance_to(end) < MIN_LENGTH:
@@ -200,7 +187,7 @@ func split_segment(id: int, t: float) -> int:
 func _add_segment(a: int, control: Vector2, b: int, type: RoadType) -> int:
 	var id := _take_id()
 	segments[id] = {"a": a, "b": b, "control": control, "type": type,
-		"points": curve_points(nodes[a].position, control, nodes[b].position)}
+		"points": RoadGeometry.curve_points(nodes[a].position, control, nodes[b].position)}
 	nodes[a].segments.append(id)
 	nodes[b].segments.append(id)
 	segment_added.emit(id)

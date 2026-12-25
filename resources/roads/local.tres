@@ -4,3 +4,4 @@
 
 [resource]
 script = ExtResource("1")
+min_radius = 12.0

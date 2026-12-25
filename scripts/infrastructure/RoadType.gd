@@ -8,6 +8,7 @@ extends Resource
 @export var asphalt_width: float = 8.0
 @export var sidewalk_width: float = 2.5 # de cada lado
 @export var median_width: float = 0.0 # canteiro central
+@export var min_radius: float = 12.0 # curva mais fechada
 @export var parking_width: float = 0.0 # estacionamento, de cada lado
 # Distância do eixo ao centro de cada faixa, no mesmo sentido (mão direita).
 @export var lane_offsets := PackedFloat32Array([2.0])

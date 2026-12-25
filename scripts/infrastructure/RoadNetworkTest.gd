@@ -22,6 +22,7 @@ func _initialize() -> void:
 		net.remove_segment(net.segments.keys()[0])
 	check(net.nodes.is_empty(), "remove nós soltos")
 	net.free()
+	_test_geometry()
 	_test_problems()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
@@ -102,3 +103,14 @@ func _test_problems() -> void:
 	_line(net, Vector2(0, 0), Vector2(200, 0), RoadNetwork.AVENUE)
 	check(net.segments.size() == 1 and net.segments.values()[0].type == RoadNetwork.AVENUE, "R10: troca o tipo")
 	net.free()
+
+
+func _test_geometry() -> void:
+	var line := RoadGeometry.curve_points(Vector2.ZERO, Vector2(50, 0), Vector2(100, 0))
+	check(is_equal_approx(RoadGeometry.length(line), 100.0), "comprimento")
+	check(is_equal_approx(RoadGeometry.accumulated_lengths(line)[-1], 100.0), "comprimento acumulado")
+	check(absf(RoadGeometry.closest(line, Vector2(25, 10)).t - 0.25) < 0.01, "ponto mais próximo")
+	var other := RoadGeometry.curve_points(Vector2(10, -20), Vector2(10, 0), Vector2(10, 20))
+	check(RoadGeometry.intersections(line, other).size() == 1, "cruzamento na ponta")
+	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(50, 0), Vector2(100, 0)) == INF, "reta sem raio")
+	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(100, 0), Vector2(100, 100)) > 50.0, "raio de curva ampla")

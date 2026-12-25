@@ -12,3 +12,4 @@ median_width = 3.0
 lane_offsets = PackedFloat32Array(3.6, 7.8)
 far_pixels = 3.5
 far_color = Color(0.93, 0.78, 0.40, 1)
+min_radius = 60.0
