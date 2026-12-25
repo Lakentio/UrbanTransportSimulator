@@ -9,7 +9,7 @@ var dragging := false
 
 func _ready() -> void:
 	position = TerrainDataModel.region_center(Vector2i(8, 8))
-	zoom = Vector2.ONE
+	zoom = Vector2.ONE * 2.0 # rua local com 26 px
 	make_current()
 	
 func _process(delta: float) -> void:

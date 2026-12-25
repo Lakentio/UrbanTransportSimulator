@@ -61,12 +61,17 @@ func _cancel() -> void:
 
 func _update_label() -> void:
 	_label.text = [
-		"R: estrada reta  |  C: estrada curva  |  X: apagar",
-		"%s  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
+		"R: estrada reta  |  C: estrada curva  |  X: apagar  |  1/2/3: %s" % _type_name(),
+		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
+			_type_name(),
 			"Curva: início, dobra, fim" if curved else "Reta: início, fim",
 			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
+
+
+func _type_name() -> String:
+	return "%s, %d m" % [road_type.display_name, roundi(road_type.total_width())]
 
 
 func _process(_delta: float) -> void:
@@ -191,7 +196,11 @@ func _plan() -> Dictionary:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_R:
+		if event.keycode in [KEY_1, KEY_2, KEY_3]:
+			road_type = [RoadNetwork.LOCAL, RoadNetwork.COLLECTOR, RoadNetwork.AVENUE][event.keycode - KEY_1]
+			_update_label()
+			queue_redraw()
+		elif event.keycode == KEY_R:
 			_set_mode(Mode.BUILD)
 			curved = false
 			_update_label()

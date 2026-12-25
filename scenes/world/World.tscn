@@ -11,6 +11,9 @@
 [ext_resource type="Script" uid="uid://b0gdb3a13pdru" path="res://scripts/infrastructure/RoadRenderer.gd" id="10_ren"]
 [ext_resource type="Script" uid="uid://cs5ov40uhqx1w" path="res://scripts/infrastructure/RoadTool.gd" id="11_tool"]
 
+[ext_resource type="Script" path="res://scripts/infrastructure/Traffic.gd" id="12_traffic"]
+[ext_resource type="Script" path="res://scripts/ui/ScaleBar.gd" id="13_scale"]
+
 [node name="World" type="Node2D" unique_id=1142461105]
 script = ExtResource("1_6eebf")
 
@@ -32,6 +35,12 @@ script = ExtResource("9_net")
 
 [node name="Roads" type="Node2D" parent="." unique_id=2117241986]
 script = ExtResource("10_ren")
+
+[node name="Traffic" type="Node2D" parent="."]
+script = ExtResource("12_traffic")
+
+[node name="ScaleBar" type="CanvasLayer" parent="."]
+script = ExtResource("13_scale")
 
 [node name="RoadTool" type="Node2D" parent="." unique_id=2073203805]
 script = ExtResource("11_tool")

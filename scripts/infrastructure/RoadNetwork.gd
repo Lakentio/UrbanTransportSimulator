@@ -7,6 +7,8 @@ extends Node
 const SAMPLE_LENGTH: float = 8.0
 const MIN_LENGTH: float = 12.0
 const LOCAL: RoadType = preload("res://resources/roads/local.tres")
+const COLLECTOR: RoadType = preload("res://resources/roads/collector.tres")
+const AVENUE: RoadType = preload("res://resources/roads/avenue.tres")
 
 signal segment_added(id: int)
 signal segment_removed(id: int)
