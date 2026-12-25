@@ -24,6 +24,7 @@ func _initialize() -> void:
 	net.free()
 	_test_geometry()
 	_test_problems()
+	_test_random()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -114,3 +115,26 @@ func _test_geometry() -> void:
 	check(RoadGeometry.intersections(line, other).size() == 1, "cruzamento na ponta")
 	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(50, 0), Vector2(100, 0)) == INF, "reta sem raio")
 	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(100, 0), Vector2(100, 100)) > 50.0, "raio de curva ampla")
+
+
+# Centenas de pedidos aleatórios com semente fixa: a rede nunca pode ficar inválida.
+func _test_random() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 2026
+	var net := RoadNetwork.new()
+	var types := [RoadNetwork.LOCAL, RoadNetwork.COLLECTOR, RoadNetwork.AVENUE]
+	var built := 0
+	for i in 800:
+		var a := Vector2(rng.randf_range(0, 1500), rng.randf_range(0, 1500)).snappedf(8.0)
+		var b := a + Vector2(rng.randf_range(-300, 300), rng.randf_range(-300, 300)).snappedf(8.0)
+		var c := (a + b) / 2.0
+		if i % 3 == 0:
+			c += Vector2(rng.randf_range(-80, 80), rng.randf_range(-80, 80))
+		if not net.add_road(a, c, b, 1.0, types[i % 3]).is_empty():
+			built += 1
+		if i % 17 == 0 and not net.segments.is_empty():
+			net.remove_segment(net.segments.keys()[rng.randi() % net.segments.size()])
+	var errors := RoadValidator.validate(net)
+	print("aleatório: %d construídas, %d segmentos, %d erros" % [built, net.segments.size(), errors.size()])
+	check(errors.is_empty(), "rede aleatória %s" % [errors.slice(0, 5)])
+	net.free()

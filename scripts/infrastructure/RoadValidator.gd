@@ -35,7 +35,7 @@ static func validate(net: RoadNetwork) -> PackedStringArray:
 static func _crosses(p: PackedVector2Array, q: PackedVector2Array, shared: Array[Vector2]) -> bool:
 	for i in p.size() - 1:
 		for j in q.size() - 1:
-			var hit = Geometry2D.segment_intersects_segment(p[i], p[i + 1], q[j], q[j + 1])
+			var hit = RoadGeometry.segment_hit(p[i], p[i + 1], q[j], q[j + 1])
 			if hit != null and not shared.any(func(n): return n.distance_to(hit) < 0.5):
 				return true
 	return false

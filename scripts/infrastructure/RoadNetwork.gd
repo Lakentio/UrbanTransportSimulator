@@ -86,82 +86,61 @@ func exit_directions(anchor: Dictionary) -> Array[Vector2]:
 
 
 # Cria uma via, dividindo as que ela tocar ou cruzar.
-# Devolve os segmentos criados (vazio se for curta demais ou repetida).
+# Devolve os segmentos criados (vazio se o plano for recusado).
 func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.0,
 		type: RoadType = LOCAL) -> Array[int]:
+	return apply(RoadPlanner.plan(self, start, control, end, type, radius))
+
+
+# Aplica um plano montado sobre o estado atual da rede: tudo ou nada.
+func apply(plan: RoadPlan) -> Array[int]:
 	var created: Array[int] = []
-	var first := snap(start, radius)
-	var last := snap(end, radius)
-	if first.position.distance_to(last.position) < MIN_LENGTH:
+	if not plan.ok():
 		return created
-	# Uma reta continua reta mesmo que uma ponta seja puxada para um nó.
-	var straight := control.distance_to((start + end) / 2.0) < 0.5
-	var a := _anchor_node(first)
-	# A divisão acima pode ter trocado o segmento sob a outra ponta.
-	var b := _anchor_node(snap(last.position, maxf(radius, 1.0)))
-	_connect(a, control, b, created, 0, straight, type)
-	for id in [a, b]:
-		if nodes.has(id) and nodes[id].segments.is_empty():
-			nodes.erase(id)
+	if plan.retype >= 0:
+		segments[plan.retype].type = plan.type
+		segment_removed.emit(plan.retype)
+		segment_added.emit(plan.retype)
+		created.append(plan.retype)
+		return created
+
+	var ids: Array[int] = []
+	ids.resize(plan.points.size())
+	var splits := {} # segmento -> índices dos pontos que o dividem
+	for i in plan.points.size():
+		var point: Dictionary = plan.points[i]
+		if point.node >= 0:
+			ids[i] = point.node
+		elif point.segment >= 0:
+			if not splits.has(point.segment):
+				splits[point.segment] = []
+			splits[point.segment].append(i)
+		else:
+			ids[i] = _add_node(point.position)
+
+	for segment in splits:
+		var order: Array = splits[segment]
+		order.sort_custom(func(x, y): return plan.points[x].t > plan.points[y].t)
+		# Do fim para o começo: a primeira metade é reescalada a cada divisão.
+		var current: int = segment
+		var limit := 1.0
+		for i in order:
+			var first_half := _next_id + 1
+			ids[i] = split_segment(current, plan.points[i].t / limit)
+			current = first_half
+			limit = plan.points[i].t
+
+	for curve in plan.curves:
+		var a := ids[curve.a]
+		var b := ids[curve.b]
+		var control: Vector2 = curve.control
+		# A divisão pode mover o nó alguns centímetros: retas continuam retas.
+		var straight: bool = control.distance_to(
+			(plan.points[curve.a].position + plan.points[curve.b].position) / 2.0) < 0.01
+		if straight:
+			control = (nodes[a].position + nodes[b].position) / 2.0
+		created.append(_add_segment(a, control, b, curve.type))
 	return created
-
-
-func _anchor_node(anchor: Dictionary) -> int:
-	if anchor.node >= 0:
-		return anchor.node
-	if anchor.segment >= 0:
-		return split_segment(anchor.segment, anchor.t)
-	return _add_node(anchor.position)
-
-
-# Liga dois nós, parando no primeiro cruzamento e continuando dali.
-func _connect(a: int, control: Vector2, b: int, created: Array[int], depth: int,
-		straight: bool, type: RoadType) -> void:
-	if a == b:
-		return
-	var start: Vector2 = nodes[a].position
-	var end: Vector2 = nodes[b].position
-	if straight:
-		control = (start + end) / 2.0
-	var hit := _first_crossing(RoadGeometry.curve_points(start, control, end)) if depth < 32 else {}
-	if not hit.is_empty():
-		var middle_node := split_segment(hit.segment, hit.segment_t)
-		if middle_node != a and middle_node != b:
-			# Controles das duas metades (divisão de De Casteljau).
-			_connect(a, start.lerp(control, hit.t), middle_node, created, depth + 1, straight, type)
-			_connect(middle_node, control.lerp(end, hit.t), b, created, depth + 1, straight, type)
-			return
-	var middle := RoadGeometry.point_at(start, control, end, 0.5)
-	for id in nodes[a].segments:
-		var other: Dictionary = segments[id]
-		if (other.a == b or other.b == b) and middle.distance_to(RoadGeometry.point_at(
-				nodes[other.a].position, other.control, nodes[other.b].position, 0.5)) < MIN_LENGTH:
-			return
-	created.append(_add_segment(a, control, b, type))
-
-
-# Primeiro cruzamento ao longo de `points`, longe das duas pontas.
-func _first_crossing(points: PackedVector2Array) -> Dictionary:
-	var best := {}
-	var start := points[0]
-	var end := points[points.size() - 1]
-	for i in points.size() - 1:
-		var box := Rect2(points[i], Vector2.ZERO).expand(points[i + 1]).grow(1.0)
-		for id in segments:
-			var other: PackedVector2Array = segments[id].points
-			for j in other.size() - 1:
-				if not box.intersects(Rect2(other[j], Vector2.ZERO).expand(other[j + 1]).grow(1.0)):
-					continue
-				var point = Geometry2D.segment_intersects_segment(points[i], points[i + 1], other[j], other[j + 1])
-				if point == null or point.distance_to(start) < MIN_LENGTH or point.distance_to(end) < MIN_LENGTH:
-					continue
-				var t := (i + points[i].distance_to(point) / points[i].distance_to(points[i + 1])) / (points.size() - 1)
-				if best.is_empty() or t < best.t:
-					best = {"t": t, "segment": id,
-						"segment_t": (j + other[j].distance_to(point) / other[j].distance_to(other[j + 1])) / (other.size() - 1)}
-		if not best.is_empty():
-			return best
-	return best
 
 
 # Divide um segmento em dois sem mudar o desenho. Perto de uma ponta, devolve o nó dela.
@@ -205,6 +184,44 @@ func remove_segment(id: int) -> void:
 		if nodes[node_id].segments.is_empty():
 			nodes.erase(node_id)
 	segment_removed.emit(id)
+	for node_id in [segment.a, segment.b]:
+		_merge_at(node_id)
+
+
+# Une as duas metades de uma mesma via quando o nó entre elas fica sobrando.
+func _merge_at(node: int) -> void:
+	if not nodes.has(node) or nodes[node].segments.size() != 2:
+		return
+	var first: int = nodes[node].segments[0]
+	var second: int = nodes[node].segments[1]
+	var p: Dictionary = segments[first]
+	var q: Dictionary = segments[second]
+	var a: int = p.a if p.b == node else p.b
+	var b: int = q.a if q.b == node else q.b
+	if p.type != q.type or a == b:
+		return
+	var control = merged_control(nodes[a].position, p.control, nodes[node].position,
+		q.control, nodes[b].position)
+	if control == null:
+		return
+	var type: RoadType = p.type
+	for id in [first, second]:
+		segments.erase(id)
+		for end in [a, b]:
+			nodes[end].segments.erase(id)
+		segment_removed.emit(id)
+	nodes.erase(node)
+	_add_segment(a, control, b, type)
+
+
+# (a, c1, m) + (m, c2, b): controle da curva original, ou null se não for a mesma.
+static func merged_control(a: Vector2, c1: Vector2, m: Vector2, c2: Vector2, b: Vector2) -> Variant:
+	var t := c1.distance_to(m) / c1.distance_to(c2)
+	if t <= 0.001 or t >= 0.999 or m.distance_to(c1.lerp(c2, t)) > 0.1:
+		return null
+	var from_a := a + (c1 - a) / t
+	var from_b := b + (c2 - b) / (1.0 - t)
+	return from_a if from_a.distance_to(from_b) < 0.5 else null
 
 
 func _add_node(position: Vector2) -> int:

@@ -12,7 +12,6 @@ const SNAP_PIXELS: float = 16.0
 const GRID_CELL: float = 8.0 # encaixe; o desenho dobra quando fica apertado
 const GRID_PIXELS: float = 28.0 # espaçamento mínimo da grade na tela
 const ANGLE_STEP: float = PI / 12.0 # 15 graus
-const MAX_TURN: float = PI * 0.75 # curva mais fechada permitida
 const VALID_COLOR := Color(0.25, 0.65, 1.0, 0.7)
 const INVALID_COLOR := Color(0.95, 0.25, 0.2, 0.7)
 const GUIDE_COLOR := Color(1.0, 1.0, 1.0, 0.6)
@@ -174,24 +173,25 @@ func _tangent_control(end: Vector2) -> Variant:
 	return null
 
 
-# O trecho que seria construído agora: {end, control, valid}.
-func _plan() -> Dictionary:
+# O que seria construído agora. A prévia e o clique usam o mesmo plano.
+func _plan() -> RoadPlan:
 	var start: Vector2 = _start.position
 	var end: Vector2 = _snap_point(_mouse).position
 	var control := (start + end) / 2.0
-	var possible := true
+	var error := ""
 	if curved:
 		if _bend != null:
 			control = _bend
 		else:
 			var tangent = _tangent_control(end)
 			if tangent == null:
-				possible = false
+				error = "o fim está atrás da ponta"
 			else:
 				control = tangent
-	var turn := absf((control - start).angle_to(end - control))
-	var valid := possible and start.distance_to(end) >= RoadNetwork.MIN_LENGTH and turn <= MAX_TURN
-	return {"end": end, "control": control, "valid": valid}
+	var plan := RoadPlanner.plan(network, start, control, end, road_type, 1.0)
+	if error != "":
+		plan.errors.insert(0, error)
+	return plan
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -251,11 +251,9 @@ func _on_click() -> void:
 			_bend = bend
 	else:
 		var plan := _plan()
-		if not plan.valid:
-			return
-		if not network.add_road(_start.position, plan.control, plan.end, 1.0, road_type).is_empty():
+		if not network.apply(plan).is_empty():
 			# A próxima via começa onde esta terminou.
-			_start = network.snap(plan.end, 1.0)
+			_start = network.snap(plan.end(), 1.0)
 			_bend = null
 
 
@@ -288,23 +286,30 @@ func _draw() -> void:
 		return
 
 	var plan := _plan()
-	var start: Vector2 = _start.position
-	var end: Vector2 = plan.end
-	var color := VALID_COLOR if plan.valid else INVALID_COLOR
-	var points := RoadGeometry.curve_points(start, plan.control, end)
-	draw_polyline(points, color, width, true)
-	draw_circle(start, width / 2.0, color)
-	draw_circle(end, width / 2.0, color)
-	if _bend != null:
-		draw_dashed_line(start, _bend, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
-		draw_dashed_line(_bend, end, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
+	var color := VALID_COLOR if plan.ok() else INVALID_COLOR
 	var length := 0.0
-	for i in points.size() - 1:
-		length += points[i].distance_to(points[i + 1])
-	var turn := rad_to_deg(absf((plan.control - start).angle_to(end - plan.control)))
-	var shape := "reta" if turn < 0.5 else "curva %d°" % roundi(turn)
-	_info.text = "%d m  %s" % [roundi(length), shape] if plan.valid else "curva fechada demais ou via curta"
-	_info.position = get_viewport().get_canvas_transform() * end + Vector2(18, 10)
+	var lines: Array = plan.curves.map(plan.polyline)
+	if plan.retype >= 0:
+		lines = [network.segments[plan.retype].points]
+	for points in lines:
+		draw_polyline(points, color, width, true)
+		length += RoadGeometry.length(points)
+	draw_circle(plan.start(), width / 2.0, color)
+	draw_circle(plan.end(), width / 2.0, color)
+	# Onde as vias existentes serão ligadas ou divididas.
+	for point in plan.points:
+		if point.node >= 0 or point.segment >= 0:
+			draw_circle(point.position, pixel * 5.0, GUIDE_COLOR)
+	if _bend != null:
+		draw_dashed_line(_start.position, _bend, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
+		draw_dashed_line(_bend, plan.end(), GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
+	if not plan.ok():
+		_info.text = plan.errors[0]
+	elif plan.retype >= 0:
+		_info.text = "trocar para %s" % road_type.display_name
+	else:
+		_info.text = "%d m" % roundi(length)
+	_info.position = get_viewport().get_canvas_transform() * plan.end() + Vector2(18, 10)
 
 
 func _draw_grid(pixel: float) -> void:

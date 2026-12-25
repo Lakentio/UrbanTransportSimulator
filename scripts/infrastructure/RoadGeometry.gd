@@ -47,6 +47,17 @@ static func closest(points: PackedVector2Array, position: Vector2) -> Dictionary
 	return best
 
 
+# Interseção de dois segmentos, ou null. Em trechos quase paralelos a função
+# da Godot pode devolver um ponto fora deles, por isso ele é conferido.
+static func segment_hit(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Variant:
+	var point = Geometry2D.segment_intersects_segment(a, b, c, d)
+	if point == null \
+			or point.distance_to(Geometry2D.get_closest_point_to_segment(point, a, b)) > 0.05 \
+			or point.distance_to(Geometry2D.get_closest_point_to_segment(point, c, d)) > 0.05:
+		return null
+	return point
+
+
 # Todos os cruzamentos entre duas polilinhas: {point, tp, tq}, sem filtros
 # além de não repetir o mesmo ponto na emenda entre dois trechos.
 static func intersections(p: PackedVector2Array, q: PackedVector2Array) -> Array[Dictionary]:
@@ -56,7 +67,7 @@ static func intersections(p: PackedVector2Array, q: PackedVector2Array) -> Array
 		for j in q.size() - 1:
 			if not box.intersects(Rect2(q[j], Vector2.ZERO).expand(q[j + 1]).grow(0.1)):
 				continue
-			var point = Geometry2D.segment_intersects_segment(p[i], p[i + 1], q[j], q[j + 1])
+			var point = segment_hit(p[i], p[i + 1], q[j], q[j + 1])
 			if point == null or found.any(func(f): return f.point.distance_to(point) < 0.1):
 				continue
 			found.append({"point": point,
