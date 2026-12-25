@@ -78,6 +78,8 @@ func _draw() -> void:
 	if get_viewport().get_canvas_transform().get_scale().x < MIN_ZOOM:
 		return
 	for car in _cars:
+		if not network.segments.has(car.segment):
+			continue # removido depois do último _process
 		var segment: Dictionary = network.segments[car.segment]
 		var points: PackedVector2Array = segment.points
 		var offsets: PackedFloat32Array = segment.type.lane_offsets

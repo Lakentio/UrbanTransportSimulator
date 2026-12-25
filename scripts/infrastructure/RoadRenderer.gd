@@ -34,8 +34,6 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _dirty:
-		_rebuild_junctions()
 	var zoom := get_viewport().get_canvas_transform().get_scale().x
 	if is_equal_approx(zoom, _zoom):
 		return
@@ -70,17 +68,25 @@ func _add(id: int) -> void:
 	lines.visible = _zoom >= DETAIL_ZOOM
 	parts[Layer.MARKS].add_child(lines)
 	_nodes[id] = parts
-	_dirty = true
+	_mark_dirty()
 
 
 func _remove(id: int) -> void:
 	for node in _nodes.get(id, []):
 		node.queue_free()
 	_nodes.erase(id)
-	_dirty = true
+	_mark_dirty()
 
 
-# Uma vez por quadro, depois de qualquer mudança na rede.
+# Os encontros antigos deixam de valer na hora: a Godot pode desenhar antes da
+# reconstrução, que acontece uma vez, depois de todas as mudanças.
+func _mark_dirty() -> void:
+	_junctions.clear()
+	if not _dirty:
+		_dirty = true
+		_rebuild_junctions.call_deferred()
+
+
 func _rebuild_junctions() -> void:
 	_dirty = false
 	_junctions.clear()
@@ -196,7 +202,7 @@ func _band(node: Node2D, points: PackedVector2Array, width: float, color: Color,
 
 
 func _setback(node: int, segment: int) -> float:
-	return _junctions[node].setbacks[segment] if _junctions.has(node) else 0.0
+	return _junctions[node].setbacks.get(segment, 0.0) if _junctions.has(node) else 0.0
 
 
 # Marcas param antes dos cruzamentos e das transições; numa dobra simples, não.
