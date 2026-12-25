@@ -18,10 +18,11 @@ func _initialize() -> void:
 	check(net.nodes.size() == 8 and net.segments.size() == 7, "cruzamento divide as duas")
 	net.add_road(Vector2(50, 50), Vector2(150, 50), Vector2(250, 50))
 	check(net.nodes.size() == 12 and net.segments.size() == 12, "dois cruzamentos na mesma via")
-	for id in net.segments.keys():
-		net.remove_segment(id)
+	while not net.segments.is_empty():
+		net.remove_segment(net.segments.keys()[0])
 	check(net.nodes.is_empty(), "remove nós soltos")
 	net.free()
+	_test_problems()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -30,3 +31,74 @@ func check(ok: bool, what: String) -> void:
 	if not ok:
 		failures += 1
 		print("FALHOU: ", what)
+
+
+func _line(net: RoadNetwork, a: Vector2, b: Vector2, type: RoadType = RoadNetwork.LOCAL) -> Array[int]:
+	return net.add_road(a, (a + b) / 2.0, b, 0.0, type)
+
+
+func _clean(net: RoadNetwork, what: String) -> void:
+	var errors := RoadValidator.validate(net)
+	check(errors.is_empty(), "%s %s" % [what, errors])
+	net.free()
+
+
+# R1 a R10 do documento de arquitetura.
+func _test_problems() -> void:
+	var net := RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(400, 0))
+	_line(net, Vector2(200, 0), Vector2(600, 0))
+	_clean(net, "R1: vias sobrepostas")
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(400, 0))
+	_line(net, Vector2(100, 0), Vector2(300, 0))
+	check(net.segments.size() == 1, "R2: recusa não pode partir a via original")
+	net.free()
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(10, -100), Vector2(10, 100))
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	_clean(net, "R3: cruzamento perto da ponta")
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	_line(net, Vector2(0, 8), Vector2(200, 8))
+	_line(net, Vector2(100, -100), Vector2(100, 100))
+	_clean(net, "R4: duas paralelas próximas")
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	check(_line(net, Vector2(0, 5), Vector2(200, 5)).is_empty(), "R5: paralela em cima")
+	net.free()
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	check(_line(net, Vector2(0, 0), Vector2.from_angle(deg_to_rad(3)) * 200.0).is_empty(), "R6: ângulo de 3 graus")
+	net.free()
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	var near := _line(net, Vector2(100, 100), Vector2(100, 8))
+	check(near.is_empty() or net.segments.size() == 3, "R7: quase encostando")
+	net.free()
+
+	net = RoadNetwork.new()
+	var control := Vector2(7, 7.0 * tan(deg_to_rad(65)))
+	check(net.add_road(Vector2.ZERO, control, Vector2(14, 0)).is_empty(), "R8: raio impraticável")
+	net.free()
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(400, 0))
+	_line(net, Vector2(200, -100), Vector2(200, 100))
+	for id in net.segments.keys():
+		if net.segments.has(id) and absf(net.segments[id].control.x - 200.0) < 1.0:
+			net.remove_segment(id)
+	check(net.segments.size() == 1, "R9: une a via depois de apagar a transversal")
+	net.free()
+
+	net = RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	_line(net, Vector2(0, 0), Vector2(200, 0), RoadNetwork.AVENUE)
+	check(net.segments.size() == 1 and net.segments.values()[0].type == RoadNetwork.AVENUE, "R10: troca o tipo")
+	net.free()
