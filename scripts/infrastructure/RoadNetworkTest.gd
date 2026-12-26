@@ -191,7 +191,7 @@ func _test_segment_info() -> void:
 		check(connected.size() == 3, "informações: junção possui três conexões")
 		var junction_info := net.get_segment_info(connected[0])
 		check(junction_info.junctions == 1, "informações: identifica cruzamento na extremidade")
-		var touches_junction := junction_info.start_connections == 3 \
+		var touches_junction: bool = junction_info.start_connections == 3 \
 			or junction_info.end_connections == 3
 		check(touches_junction, "informações: grau da extremidade da junção")
 
