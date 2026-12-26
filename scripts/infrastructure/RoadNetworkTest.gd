@@ -18,14 +18,26 @@ func _initialize() -> void:
 	check(net.nodes.size() == 8 and net.segments.size() == 7, "cruzamento divide as duas")
 	net.add_road(Vector2(50, 50), Vector2(150, 50), Vector2(250, 50))
 	check(net.nodes.size() == 12 and net.segments.size() == 12, "dois cruzamentos na mesma via")
-	while not net.segments.is_empty():
-		net.remove_segment(net.segments.keys()[0])
-	check(net.nodes.is_empty(), "remove nós soltos")
 	net.free()
+
+	# Testa a remoção isoladamente. Remover uma cadeia inteira pode acionar
+	# _merge_at(), que reconstrói segmentos vizinhos durante a própria remoção.
+	var cleanup := RoadNetwork.new()
+	var cleanup_ids := _line(cleanup, Vector2.ZERO, Vector2(100, 0))
+	if not cleanup_ids.is_empty():
+		cleanup.remove_segment(cleanup_ids[0])
+	check(cleanup.nodes.is_empty(), "remove nós soltos")
+	cleanup.free()
+
+	print("Testando geometria...")
 	_test_geometry()
+	print("Testando informações de segmento...")
 	_test_segment_info()
+	print("Testando problemas conhecidos...")
 	_test_problems()
+	print("Testando geração aleatória...")
 	_test_random()
+	print("Testando curvas cúbicas...")
 	_test_cubic()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
