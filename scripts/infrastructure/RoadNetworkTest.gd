@@ -23,6 +23,7 @@ func _initialize() -> void:
 	check(net.nodes.is_empty(), "remove nós soltos")
 	net.free()
 	_test_geometry()
+	_test_segment_info()
 	_test_problems()
 	_test_random()
 	_test_cubic()
@@ -157,4 +158,41 @@ func _test_cubic() -> void:
 		var s: Dictionary = net.segments.values()[0]
 		check(s.c1.distance_to(original.c1) < 1.0 and s.c2.distance_to(original.c2) < 1.0, "mesmos controles")
 	check(net.add_road(Vector2(0, 300), Vector2(50, 300), Vector2(100, 300)).size() == 1, "reta")
+	net.free()
+
+
+func _test_segment_info() -> void:
+	var net := RoadNetwork.new()
+	var created := _line(net, Vector2.ZERO, Vector2(100, 0))
+	check(created.size() == 1, "informações: cria segmento de teste")
+	if created.is_empty():
+		net.free()
+		return
+
+	var id: int = created[0]
+	var info := net.get_segment_info(id)
+	check(info.id == id, "informações: ID")
+	check(info.type == RoadNetwork.LOCAL.display_name, "informações: tipo")
+	check(is_equal_approx(info.length, 100.0), "informações: comprimento")
+	check(is_equal_approx(info.width, RoadNetwork.LOCAL.total_width()), "informações: largura total")
+	check(info.lanes == RoadNetwork.LOCAL.lanes, "informações: faixas")
+	check(info.is_curve == false and info.min_radius == INF, "informações: reta sem raio finito")
+	check(info.start_connections == 1 and info.end_connections == 1,
+		"informações: conexões das pontas")
+	check(info.junctions == 0, "informações: sem cruzamentos")
+	check(net.get_segment_info(-1).is_empty(), "informações: ID negativo inválido")
+	check(net.get_segment_info(999999).is_empty(), "informações: ID inexistente")
+
+	_line(net, Vector2(50, -100), Vector2(50, 100))
+	var junction := net.find_node(Vector2(50, 0), 1.0)
+	check(junction >= 0, "informações: encontra nó da junção")
+	if junction >= 0:
+		var connected: Array = net.nodes[junction].segments
+		check(connected.size() == 3, "informações: junção possui três conexões")
+		var junction_info := net.get_segment_info(connected[0])
+		check(junction_info.junctions == 1, "informações: identifica cruzamento na extremidade")
+		var touches_junction := junction_info.start_connections == 3 \
+			or junction_info.end_connections == 3
+		check(touches_junction, "informações: grau da extremidade da junção")
+
 	net.free()
