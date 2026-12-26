@@ -78,7 +78,7 @@ static func polygon(net: RoadNetwork, node: int, junction: Dictionary, half: Cal
 				or corner.length() > start.length() + end.length():
 			corner = (start + end) / 2.0
 		for k in CURVE_STEPS + 1:
-			_append(outline, RoadGeometry.point_at(start, corner, end, float(k) / CURVE_STEPS))
+			_append(outline, RoadGeometry.quadratic_point(start, corner, end, float(k) / CURVE_STEPS))
 	if outline.size() > 1 and outline[0].distance_to(outline[-1]) < 0.05:
 		outline.remove_at(outline.size() - 1)
 	return outline

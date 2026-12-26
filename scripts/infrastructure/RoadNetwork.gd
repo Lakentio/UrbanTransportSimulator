@@ -1,7 +1,7 @@
 class_name RoadNetwork
 extends Node
 
-# Dados das vias: nós e segmentos curvos (Bézier quadrática), em coordenadas
+# Dados das vias: nós e segmentos curvos (Bézier cúbica), em coordenadas
 # do mundo. Não sabe nada sobre desenho.
 
 const SAMPLE_LENGTH: float = 8.0
@@ -14,7 +14,7 @@ signal segment_added(id: int)
 signal segment_removed(id: int)
 
 var nodes := {} # id -> {position: Vector2, segments: Array[int]}
-var segments := {} # id -> {a: int, b: int, control: Vector2, points: PackedVector2Array, type: RoadType}
+var segments := {} # id -> {a: int, b: int, c1: Vector2, c2: Vector2, points: PackedVector2Array, type: RoadType}
 var _next_id := 1
 
 
@@ -80,7 +80,7 @@ func exit_directions(anchor: Dictionary) -> Array[Vector2]:
 		var segment: Dictionary = segments[anchor.segment]
 		var start: Vector2 = nodes[segment.a].position
 		var end: Vector2 = nodes[segment.b].position
-		var along: Vector2 = (segment.control - start).lerp(end - segment.control, anchor.t).normalized()
+		var along := RoadGeometry.direction_at(start, segment.c1, segment.c2, end, anchor.t)
 		directions.assign([along.orthogonal(), -along.orthogonal()])
 	return directions
 
@@ -147,13 +147,16 @@ func apply(plan: RoadPlan) -> Array[int]:
 	for curve in plan.curves:
 		var a := ids[curve.a]
 		var b := ids[curve.b]
-		var control: Vector2 = curve.control
+		var c1: Vector2 = curve.c1
+		var c2: Vector2 = curve.c2
 		# A divisão pode mover o nó alguns centímetros: retas continuam retas.
-		var straight: bool = control.distance_to(
-			(plan.points[curve.a].position + plan.points[curve.b].position) / 2.0) < 0.01
-		if straight:
-			control = (nodes[a].position + nodes[b].position) / 2.0
-		created.append(_add_segment(a, control, b, curve.type))
+		var from: Vector2 = plan.points[curve.a].position
+		var to: Vector2 = plan.points[curve.b].position
+		if RoadGeometry.is_straight(from, c1, c2, to):
+			var controls := RoadGeometry.straight_controls(nodes[a].position, nodes[b].position)
+			c1 = controls[0]
+			c2 = controls[1]
+		created.append(_add_segment(a, c1, c2, b, curve.type))
 	return created
 
 
@@ -162,7 +165,7 @@ func split_segment(id: int, t: float) -> int:
 	var segment: Dictionary = segments[id]
 	var start: Vector2 = nodes[segment.a].position
 	var end: Vector2 = nodes[segment.b].position
-	var point := RoadGeometry.point_at(start, segment.control, end, t)
+	var point := RoadGeometry.point_at(start, segment.c1, segment.c2, end, t)
 	if point.distance_to(start) < MIN_LENGTH:
 		return segment.a
 	if point.distance_to(end) < MIN_LENGTH:
@@ -172,15 +175,17 @@ func split_segment(id: int, t: float) -> int:
 	nodes[segment.a].segments.erase(id)
 	nodes[segment.b].segments.erase(id)
 	segment_removed.emit(id)
-	_add_segment(segment.a, start.lerp(segment.control, t), middle, segment.type)
-	_add_segment(middle, segment.control.lerp(end, t), segment.b, segment.type)
+	var head := RoadGeometry.sub_controls(start, segment.c1, segment.c2, end, 0.0, t)
+	var tail := RoadGeometry.sub_controls(start, segment.c1, segment.c2, end, t, 1.0)
+	_add_segment(segment.a, head[0], head[1], middle, segment.type)
+	_add_segment(middle, tail[0], tail[1], segment.b, segment.type)
 	return middle
 
 
-func _add_segment(a: int, control: Vector2, b: int, type: RoadType) -> int:
+func _add_segment(a: int, c1: Vector2, c2: Vector2, b: int, type: RoadType) -> int:
 	var id := _take_id()
-	segments[id] = {"a": a, "b": b, "control": control, "type": type,
-		"points": RoadGeometry.curve_points(nodes[a].position, control, nodes[b].position)}
+	segments[id] = {"a": a, "b": b, "c1": c1, "c2": c2, "type": type,
+		"points": RoadGeometry.curve_points(nodes[a].position, c1, c2, nodes[b].position)}
 	nodes[a].segments.append(id)
 	nodes[b].segments.append(id)
 	segment_added.emit(id)
@@ -215,9 +220,12 @@ func _merge_at(node: int) -> void:
 	var b: int = q.a if q.b == node else q.b
 	if p.type != q.type or a == b:
 		return
-	var control = merged_control(nodes[a].position, p.control, nodes[node].position,
-		q.control, nodes[b].position)
-	if control == null:
+	# Cada metade é lida no sentido a -> nó -> b.
+	var first_controls: Array = [p.c1, p.c2] if p.b == node else [p.c2, p.c1]
+	var second_controls: Array = [q.c1, q.c2] if q.a == node else [q.c2, q.c1]
+	var merged = merged_controls(nodes[a].position, first_controls[0], first_controls[1],
+		nodes[node].position, second_controls[0], second_controls[1], nodes[b].position)
+	if merged == null:
 		return
 	var type: RoadType = p.type
 	for id in [first, second]:
@@ -226,17 +234,22 @@ func _merge_at(node: int) -> void:
 			nodes[end].segments.erase(id)
 		segment_removed.emit(id)
 	nodes.erase(node)
-	_add_segment(a, control, b, type)
+	_add_segment(a, merged[0], merged[1], b, type)
 
 
-# (a, c1, m) + (m, c2, b): controle da curva original, ou null se não for a mesma.
-static func merged_control(a: Vector2, c1: Vector2, m: Vector2, c2: Vector2, b: Vector2) -> Variant:
-	var t := c1.distance_to(m) / c1.distance_to(c2)
-	if t <= 0.001 or t >= 0.999 or m.distance_to(c1.lerp(c2, t)) > 0.1:
+# Desfaz uma divisão: (a, p1, p2, m) + (m, q1, q2, b) -> [c1, c2], ou null se as
+# duas não forem metades da mesma curva.
+static func merged_controls(a: Vector2, p1: Vector2, p2: Vector2, m: Vector2,
+		q1: Vector2, q2: Vector2, b: Vector2) -> Variant:
+	var t := p2.distance_to(m) / p2.distance_to(q1)
+	if t <= 0.001 or t >= 0.999 or m.distance_to(p2.lerp(q1, t)) > 0.1:
 		return null
-	var from_a := a + (c1 - a) / t
-	var from_b := b + (c2 - b) / (1.0 - t)
-	return from_a if from_a.distance_to(from_b) < 0.5 else null
+	var c1 := a + (p1 - a) / t
+	var c2 := b + (q2 - b) / (1.0 - t)
+	var middle := c1.lerp(c2, t)
+	if p2.distance_to(p1.lerp(middle, t)) > 0.5 or q1.distance_to(middle.lerp(q2, t)) > 0.5:
+		return null
+	return [c1, c2]
 
 
 func _add_node(position: Vector2) -> int:

@@ -8,28 +8,42 @@ const CHECK_SPACING: float = 4.0
 const NODE_REACH: float = RoadNetwork.MIN_LENGTH + 0.5
 
 
+# Via com um único ponto de controle (reta quando ele está no meio).
 static func plan(net: RoadNetwork, start: Vector2, control: Vector2, end: Vector2,
+		type: RoadType, radius: float = 0.0) -> RoadPlan:
+	return plan_cubic(net, start, start.lerp(control, 2.0 / 3.0), end.lerp(control, 2.0 / 3.0),
+		end, type, radius)
+
+
+static func plan_cubic(net: RoadNetwork, start: Vector2, c1: Vector2, c2: Vector2, end: Vector2,
 		type: RoadType, radius: float = 0.0) -> RoadPlan:
 	var result := RoadPlan.new()
 	result.type = type
-	var straight := control.distance_to((start + end) / 2.0) < 0.5
+	var straight := RoadGeometry.is_straight(start, c1, c2, end)
 	# Pontas que parecem encostar (uma via de distância) são ligadas.
 	var reach := maxf(radius, type.total_width())
 	var first := _anchor(net, start, reach)
 	var last := _anchor(net, end, reach)
 	if straight:
-		control = (first.position + last.position) / 2.0
+		var controls := RoadGeometry.straight_controls(first.position, last.position)
+		c1 = controls[0]
+		c2 = controls[1]
 	result.points = [first, last]
-	result.curves = [{"a": 0, "control": control, "b": 1, "type": type}]
+	result.curves = [{"a": 0, "c1": c1, "c2": c2, "b": 1, "type": type}]
 
 	if first.position.distance_to(last.position) < RoadNetwork.MIN_LENGTH:
 		result.errors.append("via curta demais")
 		return result
 	if _check_same(net, result):
 		return result
-	if not straight and RoadGeometry.min_radius(first.position, control, last.position) < type.min_radius:
-		result.errors.append("curva fechada demais")
-		return result
+	if not straight:
+		if RoadGeometry.min_radius(first.position, c1, c2, last.position) < type.min_radius:
+			result.errors.append("curva fechada demais")
+			return result
+		var path := result.polyline(result.curves[0])
+		if _crosses_itself(path):
+			result.errors.append("a curva cruza a si mesma")
+			return result
 
 	_split_at_crossings(net, result, straight)
 	if result.ok():
@@ -41,6 +55,14 @@ static func plan(net: RoadNetwork, start: Vector2, control: Vector2, end: Vector
 	if result.ok():
 		_check_overlap(net, result)
 	return result
+
+
+static func _crosses_itself(path: PackedVector2Array) -> bool:
+	for i in path.size() - 1:
+		for j in range(i + 2, path.size() - 1):
+			if RoadGeometry.segment_hit(path[i], path[i + 1], path[j], path[j + 1]) != null:
+				return true
+	return false
 
 
 # Ponta presa a um nó, ao meio de uma via ou solta.
@@ -61,7 +83,8 @@ static func _check_same(net: RoadNetwork, result: RoadPlan) -> bool:
 	if a.node < 0 or b.node < 0:
 		return false
 	var points := result.polyline(result.curves[0])
-	var middle: Vector2 = RoadGeometry.point_at(a.position, result.curves[0].control, b.position, 0.5)
+	var curve: Dictionary = result.curves[0]
+	var middle := RoadGeometry.point_at(a.position, curve.c1, curve.c2, b.position, 0.5)
 	for id in net.nodes[a.node].segments:
 		var segment: Dictionary = net.segments[id]
 		if segment.a != b.node and segment.b != b.node:
@@ -83,8 +106,9 @@ static func _check_same(net: RoadNetwork, result: RoadPlan) -> bool:
 static func _split_at_crossings(net: RoadNetwork, result: RoadPlan, straight: bool) -> void:
 	var a: Vector2 = result.points[0].position
 	var b: Vector2 = result.points[1].position
-	var control: Vector2 = result.curves[0].control
-	var path := RoadGeometry.curve_points(a, control, b, CHECK_SPACING)
+	var c1: Vector2 = result.curves[0].c1
+	var c2: Vector2 = result.curves[0].c2
+	var path := RoadGeometry.curve_points(a, c1, c2, b, CHECK_SPACING)
 	var hits: Array[Dictionary] = [] # {t na via nova, point}
 
 	for id in net.nodes:
@@ -142,9 +166,10 @@ static func _split_at_crossings(net: RoadNetwork, result: RoadPlan, straight: bo
 		var to: Vector2 = result.points[index].position
 		if from.distance_to(to) < RoadNetwork.MIN_LENGTH:
 			result.errors.append("cruzamento perto demais de outro ou da ponta")
-		var middle := (from + to) / 2.0 if straight \
-			else RoadGeometry.sub_control(a, control, b, previous_t, t)
-		result.curves.append({"a": previous, "control": middle, "b": index, "type": result.type})
+		var controls := RoadGeometry.straight_controls(from, to) if straight \
+			else RoadGeometry.sub_controls(a, c1, c2, b, previous_t, t)
+		result.curves.append({"a": previous, "c1": controls[0], "c2": controls[1], "b": index,
+			"type": result.type})
 		previous = index
 		previous_t = t
 	# A ponta final fica por último, como start() e end() esperam.
@@ -196,7 +221,7 @@ static func _existing_directions(net: RoadNetwork, point: Dictionary) -> Array[V
 		var segment: Dictionary = net.segments[point.segment]
 		var start: Vector2 = net.nodes[segment.a].position
 		var end: Vector2 = net.nodes[segment.b].position
-		var along: Vector2 = (segment.control - start).lerp(end - segment.control, point.t).normalized()
+		var along := RoadGeometry.direction_at(start, segment.c1, segment.c2, end, point.t)
 		directions.append_array([along, -along])
 	return directions
 
@@ -220,7 +245,7 @@ static func _check_angles(net: RoadNetwork, result: RoadPlan) -> void:
 
 static func _check_overlap(net: RoadNetwork, result: RoadPlan) -> void:
 	for curve in result.curves:
-		var points := RoadGeometry.curve_points(result.points[curve.a].position, curve.control,
+		var points := RoadGeometry.curve_points(result.points[curve.a].position, curve.c1, curve.c2,
 			result.points[curve.b].position, CHECK_SPACING)
 		_check_overlap_of(net, result, points, result.points, -1)
 		if not result.ok():

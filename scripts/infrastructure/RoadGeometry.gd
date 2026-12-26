@@ -3,22 +3,58 @@ class_name RoadGeometry
 # Funções geométricas puras das vias (Bézier quadrática e polilinhas).
 
 
-static func point_at(start: Vector2, control: Vector2, end: Vector2, t: float) -> Vector2:
-	return start.lerp(control, t).lerp(control.lerp(end, t), t)
+# As vias são Béziers cúbicas: início, c1, c2, fim.
+static func point_at(start: Vector2, c1: Vector2, c2: Vector2, end: Vector2, t: float) -> Vector2:
+	return start.bezier_interpolate(c1, c2, end, t)
 
 
-static func curve_points(start: Vector2, control: Vector2, end: Vector2,
+static func direction_at(start: Vector2, c1: Vector2, c2: Vector2, end: Vector2, t: float) -> Vector2:
+	var direction := start.bezier_derivative(c1, c2, end, t)
+	if direction.length_squared() < 0.000001:
+		direction = end - start
+	return direction.normalized()
+
+
+static func curve_points(start: Vector2, c1: Vector2, c2: Vector2, end: Vector2,
 		spacing: float = 8.0) -> PackedVector2Array:
-	var steps := maxi(1, ceili((start.distance_to(control) + control.distance_to(end)) / spacing))
+	var hull := start.distance_to(c1) + c1.distance_to(c2) + c2.distance_to(end)
+	var steps := maxi(1, ceili(hull / spacing))
 	var points := PackedVector2Array()
 	for i in steps + 1:
-		points.append(point_at(start, control, end, float(i) / steps))
+		points.append(start.bezier_interpolate(c1, c2, end, float(i) / steps))
 	return points
 
 
-# Controle do trecho da curva entre t0 e t1.
-static func sub_control(start: Vector2, control: Vector2, end: Vector2, t0: float, t1: float) -> Vector2:
-	return start.lerp(control, t0).lerp(control.lerp(end, t0), t1)
+# Controles [c1, c2] do trecho da curva entre t0 e t1.
+static func sub_controls(start: Vector2, c1: Vector2, c2: Vector2, end: Vector2,
+		t0: float, t1: float) -> Array[Vector2]:
+	var step := (t1 - t0) / 3.0
+	return [start.bezier_interpolate(c1, c2, end, t0) + start.bezier_derivative(c1, c2, end, t0) * step,
+		start.bezier_interpolate(c1, c2, end, t1) - start.bezier_derivative(c1, c2, end, t1) * step]
+
+
+# Controles de uma reta, com o parâmetro proporcional à distância.
+static func straight_controls(start: Vector2, end: Vector2) -> Array[Vector2]:
+	return [start.lerp(end, 1.0 / 3.0), start.lerp(end, 2.0 / 3.0)]
+
+
+static func is_straight(start: Vector2, c1: Vector2, c2: Vector2, end: Vector2) -> bool:
+	return [c1, c2].all(func(c): return c.distance_to(
+		Geometry2D.get_closest_point_to_segment(c, start, end)) < 0.5)
+
+
+# Bézier quadrática, usada só nos enfeites (esquinas e faixas nas dobras).
+static func quadratic_point(start: Vector2, control: Vector2, end: Vector2, t: float) -> Vector2:
+	return start.lerp(control, t).lerp(control.lerp(end, t), t)
+
+
+static func quadratic_points(start: Vector2, control: Vector2, end: Vector2,
+		spacing: float) -> PackedVector2Array:
+	var steps := maxi(1, ceili((start.distance_to(control) + control.distance_to(end)) / spacing))
+	var points := PackedVector2Array()
+	for i in steps + 1:
+		points.append(quadratic_point(start, control, end, float(i) / steps))
+	return points
 
 
 static func length(points: PackedVector2Array) -> float:
@@ -76,11 +112,12 @@ static func intersections(p: PackedVector2Array, q: PackedVector2Array) -> Array
 	return found
 
 
-static func min_radius(a: Vector2, c: Vector2, b: Vector2) -> float:
+static func min_radius(a: Vector2, c1: Vector2, c2: Vector2, b: Vector2) -> float:
 	var best := INF
-	var second := 2.0 * (b - 2.0 * c + a)
-	for i in 33:
-		var first := 2.0 * (c - a).lerp(b - c, i / 32.0)
+	for i in 65:
+		var t := i / 64.0
+		var first := a.bezier_derivative(c1, c2, b, t)
+		var second := 6.0 * (c2 - 2.0 * c1 + a).lerp(b - 2.0 * c2 + c1, t)
 		var cross := absf(first.cross(second))
 		if cross > 0.000001:
 			best = minf(best, pow(first.length(), 3.0) / cross)

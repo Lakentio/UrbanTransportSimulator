@@ -164,7 +164,7 @@ func _bend_curve(node: int, junction: Dictionary, offset: float) -> PackedVector
 	var control = Geometry2D.line_intersects_line(ends[0][0], ends[0][1], ends[1][0], ends[1][1])
 	if control == null or control.length() > ends[0][0].length() + ends[1][0].length():
 		control = (ends[0][0] + ends[1][0]) / 2.0
-	return RoadGeometry.curve_points(ends[0][0], control, ends[1][0], 1.0)
+	return RoadGeometry.quadratic_points(ends[0][0], control, ends[1][0], 1.0)
 
 
 func _draw_junction(node: Node2D, id: int, layer: int) -> void:

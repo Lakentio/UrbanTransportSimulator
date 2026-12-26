@@ -25,6 +25,7 @@ func _initialize() -> void:
 	_test_geometry()
 	_test_problems()
 	_test_random()
+	_test_cubic()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -94,7 +95,7 @@ func _test_problems() -> void:
 	_line(net, Vector2(0, 0), Vector2(400, 0))
 	_line(net, Vector2(200, -100), Vector2(200, 100))
 	for id in net.segments.keys():
-		if net.segments.has(id) and absf(net.segments[id].control.x - 200.0) < 1.0:
+		if net.segments.has(id) and absf(net.segments[id].c1.x - 200.0) < 1.0:
 			net.remove_segment(id)
 	check(net.segments.size() == 1, "R9: une a via depois de apagar a transversal")
 	net.free()
@@ -107,14 +108,14 @@ func _test_problems() -> void:
 
 
 func _test_geometry() -> void:
-	var line := RoadGeometry.curve_points(Vector2.ZERO, Vector2(50, 0), Vector2(100, 0))
+	var line := RoadGeometry.curve_points(Vector2.ZERO, Vector2(100.0 / 3.0, 0), Vector2(200.0 / 3.0, 0), Vector2(100, 0))
 	check(is_equal_approx(RoadGeometry.length(line), 100.0), "comprimento")
 	check(is_equal_approx(RoadGeometry.accumulated_lengths(line)[-1], 100.0), "comprimento acumulado")
 	check(absf(RoadGeometry.closest(line, Vector2(25, 10)).t - 0.25) < 0.01, "ponto mais próximo")
-	var other := RoadGeometry.curve_points(Vector2(10, -20), Vector2(10, 0), Vector2(10, 20))
+	var other := RoadGeometry.quadratic_points(Vector2(10, -20), Vector2(10, 0), Vector2(10, 20), 8.0)
 	check(RoadGeometry.intersections(line, other).size() == 1, "cruzamento na ponta")
-	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(50, 0), Vector2(100, 0)) == INF, "reta sem raio")
-	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(100, 0), Vector2(100, 100)) > 50.0, "raio de curva ampla")
+	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(30, 0), Vector2(60, 0), Vector2(100, 0)) == INF, "reta sem raio")
+	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(55, 0), Vector2(100, 45), Vector2(100, 100)) > 50.0, "raio de curva ampla")
 
 
 # Centenas de pedidos aleatórios com semente fixa: a rede nunca pode ficar inválida.
@@ -137,4 +138,23 @@ func _test_random() -> void:
 	var errors := RoadValidator.validate(net)
 	print("aleatório: %d construídas, %d segmentos, %d erros" % [built, net.segments.size(), errors.size()])
 	check(errors.is_empty(), "rede aleatória %s" % [errors.slice(0, 5)])
+	net.free()
+
+
+func _test_cubic() -> void:
+	var net := RoadNetwork.new()
+	net.apply(RoadPlanner.plan_cubic(net, Vector2(0, 0), Vector2(150, 0), Vector2(150, 100),
+		Vector2(300, 100), RoadNetwork.LOCAL))
+	check(net.segments.size() == 1, "curva em S")
+	var original: Dictionary = net.segments.values()[0].duplicate()
+	_line(net, Vector2(150, -60), Vector2(150, 160))
+	check(net.segments.size() == 4, "cruzar o S: %d" % net.segments.size())
+	for id in net.segments.keys():
+		if net.segments.has(id) and absf(net.segments[id].c1.x - 150.0) < 0.1:
+			net.remove_segment(id)
+	check(net.segments.size() == 1, "S reunido")
+	if net.segments.size() == 1:
+		var s: Dictionary = net.segments.values()[0]
+		check(s.c1.distance_to(original.c1) < 1.0 and s.c2.distance_to(original.c2) < 1.0, "mesmos controles")
+	check(net.add_road(Vector2(0, 300), Vector2(50, 300), Vector2(100, 300)).size() == 1, "reta")
 	net.free()
