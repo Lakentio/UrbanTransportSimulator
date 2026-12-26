@@ -1,8 +1,9 @@
 extends Node2D
 
 # O mouse sempre controla o nó final da via.
-# Reta: clique no início e no fim. Curva: clique ponto a ponto, arraste pontos ou
-# alças quando quiser e termine com Enter ou clique duplo.
+# Reta: clique no início e no fim. Curva: cada clique constrói um arco que
+# continua o anterior; numa ponta solta, o segundo clique escolhe a direção de
+# saída. E abre as alças para ajustar o trecho antes de construir (Enter).
 # R reta, C curva, X apaga, G liga/desliga a grade, Shift desliga os encaixes,
 # botão direito volta um passo e ESC sai.
 
@@ -28,8 +29,9 @@ var road_type: RoadType = RoadNetwork.LOCAL
 var grid_enabled := true
 var curved := false
 var _start := {} # ponta inicial (ver RoadNetwork.snap)
-var _draft: PathDraft # curva sendo desenhada
-var _drag := {} # {index, side}: side vazio arrasta o ponto
+var _direction := Vector2.ZERO # sentido de saída escolhido ou herdado
+var _edit: Array = [] # [início, c1, c2, fim] enquanto as alças estão abertas
+var _drag := -1 # índice em _edit sendo arrastado
 var _mouse := Vector2.ZERO
 var _label := Label.new()
 var _info := Label.new()
@@ -57,8 +59,9 @@ func _set_mode(value: Mode) -> void:
 
 func _cancel() -> void:
 	_start = {}
-	_draft = null
-	_drag = {}
+	_direction = Vector2.ZERO
+	_edit = []
+	_drag = -1
 	_info.text = ""
 	queue_redraw()
 
@@ -68,7 +71,7 @@ func _update_label() -> void:
 		"R: estrada reta  |  C: estrada curva  |  X: apagar  |  1/2/3: %s" % _type_name(),
 		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
 			_type_name(),
-			"Curva: clique os pontos, Enter termina" if curved else "Reta: início, fim",
+			"Curva: um clique por trecho, E ajusta" if curved else "Reta: início, fim",
 			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
@@ -189,35 +192,32 @@ func _unhandled_input(event: InputEvent) -> void:
 			_update_label()
 		elif event.keycode in [KEY_ENTER, KEY_KP_ENTER]:
 			_confirm()
+		elif event.keycode == KEY_E:
+			_toggle_edit()
 		return
 	if not event is InputEventMouse:
 		return
 	_mouse = make_input_local(event).position
 	if mode == Mode.NONE:
 		return
-	if event is InputEventMouseMotion and not _drag.is_empty():
+	if event is InputEventMouseMotion and _drag >= 0:
 		_drag_to(_mouse)
 	if not event is InputEventMouseButton:
 		return
 	if event.button_index == MOUSE_BUTTON_RIGHT:
 		if event.pressed:
-			if _draft != null:
-				_draft.points.pop_back() # desfaz o último ponto
-				_drag = {}
-				if _draft.points.is_empty():
-					_cancel()
+			if not _edit.is_empty():
+				_edit = [] # volta ao arco que segue o mouse
+				_drag = -1
 			elif not _start.is_empty():
 				_cancel()
 			else:
 				_set_mode(Mode.NONE)
 	elif event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			if event.double_click and _draft != null:
-				_confirm()
-			else:
-				_on_click()
+			_on_click()
 		else:
-			_drag = {}
+			_drag = -1
 	else:
 		return # a roda do mouse continua com a câmera
 	get_viewport().set_input_as_handled()
@@ -238,99 +238,150 @@ func _on_click() -> void:
 			_start = network.snap(plan.end(), 1.0)
 
 
+# Sentido em que a curva sai: o herdado ou o da via de onde ela parte.
+func _departure(end: Vector2) -> Vector2:
+	if _direction != Vector2.ZERO:
+		return _direction
+	var chord: Vector2 = end - _start.position
+	var best := Vector2.ZERO
+	for exit in network.exit_directions(_start):
+		if best == Vector2.ZERO or exit.dot(chord) > best.dot(chord):
+			best = exit
+	return best
+
+
+# Trechos que o próximo clique construiria.
+func _curves() -> Array:
+	if not _edit.is_empty():
+		return [_edit]
+	var end: Vector2 = _snap_point(_mouse).position
+	return RoadArc.pieces(_start.position, _departure(end), end)
+
+
+func _problem(curves: Array) -> String:
+	var last: Vector2 = curves[-1][3]
+	if _edit.is_empty() and absf(RoadArc.turn(_start.position, _departure(last), last)) > PI * 1.01:
+		return "o fim está atrás da saída"
+	for plan in RoadArc.plans(network, curves, road_type):
+		if not plan.ok():
+			return plan.errors[0]
+	return ""
+
+
 func _click_path() -> void:
-	if _draft == null:
-		_draft = PathDraft.new()
-		_draft.add(_snap_point(_mouse))
+	if _start.is_empty():
+		_start = _snap_point(_mouse)
+	elif not _edit.is_empty():
+		_drag = _grab(_mouse)
+	elif _departure(_mouse) == Vector2.ZERO:
+		var offset: Vector2 = _snap_point(_mouse).position - _start.position
+		if offset.length() >= RoadNetwork.MIN_LENGTH:
+			_direction = offset.normalized()
+	else:
+		_build_curves(_curves())
+
+
+func _build_curves(curves: Array) -> void:
+	if _problem(curves) != "":
 		return
-	_drag = _grab(_mouse)
-	if _drag.is_empty():
-		_draft.add(_snap_point(_mouse))
+	var last: Array = curves[-1]
+	var end: Vector2 = last[3]
+	var leaving: Vector2 = (end - last[2]).normalized()
+	# Chegando numa via existente a estrada termina; no vazio, ela continua.
+	var joined := _snap_point(end)
+	var finished: bool = joined.node >= 0 or joined.segment >= 0
+	if not RoadArc.build(network, curves, road_type):
+		return
+	_cancel()
+	if not finished:
+		_start = network.snap(end, 1.0)
+		_direction = leaving
 
 
-# Ponto ou alça sob o cursor.
-func _grab(position: Vector2) -> Dictionary:
-	var found := {}
+func _toggle_edit() -> void:
+	if not curved or _start.is_empty():
+		return
+	if not _edit.is_empty():
+		_edit = []
+		_drag = -1
+	else:
+		var end: Vector2 = _snap_point(_mouse).position
+		var direction := _departure(end)
+		if direction != Vector2.ZERO and end.distance_to(_start.position) >= RoadNetwork.MIN_LENGTH:
+			_edit = RoadArc.cubic(_start.position, direction, end)
+	queue_redraw()
+
+
+func _grab(position: Vector2) -> int:
+	var found := -1
 	var distance := _pixel() * HANDLE_PIXELS
-	# O primeiro ponto fica onde foi preso.
-	for i in range(1, _draft.points.size()):
-		if position.distance_to(_draft.points[i].position) <= distance:
-			distance = position.distance_to(_draft.points[i].position)
-			found = {"index": i, "side": ""}
-	for handle in _draft.handles(network):
-		if position.distance_to(handle.position) < distance:
-			distance = position.distance_to(handle.position)
-			found = {"index": handle.index, "side": handle.side}
+	for i in [1, 2, 3]:
+		if position.distance_to(_edit[i]) <= distance:
+			distance = position.distance_to(_edit[i])
+			found = i
 	return found
 
 
 func _drag_to(position: Vector2) -> void:
-	if _drag.side == "":
-		var anchor := _snap_point(position)
-		var before: Vector2 = _draft.points[_drag.index - 1].position
-		if anchor.position.distance_to(before) >= RoadNetwork.MIN_LENGTH:
-			_draft.move(_drag.index, anchor)
+	if _drag == 3:
+		var end: Vector2 = _snap_point(position).position
+		_edit[2] += end - _edit[3]
+		_edit[3] = end
+	elif _drag == 1:
+		# A saída fica alinhada com a via; Shift solta.
+		var direction := _departure(_edit[3])
+		if direction != Vector2.ZERO and not Input.is_key_pressed(KEY_SHIFT):
+			position = _edit[0] + direction * maxf((position - _edit[0]).dot(direction), 4.0)
+		_edit[1] = position
 	else:
-		_draft.move_handle(network, _drag.index, _drag.side, position, Input.is_key_pressed(KEY_SHIFT))
+		_edit[2] = position
 	queue_redraw()
 
 
-# Constrói o que está em linha cheia: os pontos já clicados.
 func _confirm() -> void:
-	if _draft != null and _draft.build(network, road_type):
-		_cancel()
+	if not _edit.is_empty():
+		_build_curves([_edit])
 
 
-func _draw_draft(pixel: float) -> void:
-	var color := VALID_COLOR
-	var error := ""
+func _draw_curve(pixel: float) -> void:
+	var mouse_end: Vector2 = _snap_point(_mouse).position
+	if _edit.is_empty() and _departure(mouse_end) == Vector2.ZERO:
+		# Ponta solta: falta dizer para onde a estrada sai.
+		draw_line(_start.position, mouse_end, GUIDE_COLOR, pixel * 2.0, true)
+		_dot(_start.position, pixel * 6.0, Color.WHITE)
+		_info.text = "clique para definir a direção de saída"
+		_info.position = get_viewport().get_canvas_transform() * _mouse + Vector2(18, 14)
+		return
+
+	var curves := _curves()
+	var error := _problem(curves)
+	var color := VALID_COLOR if error == "" else INVALID_COLOR
 	var length := 0.0
 	var radius := INF
-	var placed := _draft.points.size()
-	# Enquanto há só um ponto, a prévia segue o mouse; depois, o próximo trecho
-	# aparece tracejado até ser clicado.
-	var hovering := _drag.is_empty() and _grab(_mouse).is_empty()
-	var shown := _draft.copy()
-	if hovering:
-		shown.add(_snap_point(_mouse))
-	var built := shown if placed < 2 else _draft
-
-	if built.points.size() >= 2:
-		for plan in built.plans(network, road_type):
-			if not plan.ok():
-				error = plan.errors[0]
-		if error != "":
-			color = INVALID_COLOR
-		for c in built.curves(network):
-			var line := RoadGeometry.curve_points(c[0], c[1], c[2], c[3], 4.0)
-			draw_polyline(line, color, road_type.total_width(), true)
-			length += RoadGeometry.length(line)
-			if not RoadGeometry.is_straight(c[0], c[1], c[2], c[3]):
-				radius = minf(radius, RoadGeometry.min_radius(c[0], c[1], c[2], c[3]))
-
-	if placed >= 2 and shown.points.size() > placed:
-		var c: Array = shown.curves(network)[-1]
+	for c in curves:
 		var line := RoadGeometry.curve_points(c[0], c[1], c[2], c[3], 4.0)
-		for i in range(0, line.size() - 1, 2):
-			draw_line(line[i], line[i + 1], GUIDE_COLOR, pixel * 3.0, true)
-
-	for handle in built.handles(network):
-		draw_line(built.points[handle.index].position, handle.position, GUIDE_COLOR, pixel * 1.5, true)
-		_dot(handle.position, pixel * 5.0, Color(1.0, 0.8, 0.2))
-	for point in _draft.points:
-		_dot(point.position, pixel * 6.0, Color.WHITE)
+		draw_polyline(line, color, road_type.total_width(), true)
+		length += RoadGeometry.length(line)
+		if not RoadGeometry.is_straight(c[0], c[1], c[2], c[3]):
+			radius = minf(radius, RoadGeometry.min_radius(c[0], c[1], c[2], c[3]))
+	draw_circle(curves[0][0], road_type.total_width() / 2.0, color)
+	draw_circle(curves[-1][3], road_type.total_width() / 2.0, color)
+	if not _edit.is_empty():
+		draw_line(_edit[0], _edit[1], GUIDE_COLOR, pixel * 1.5, true)
+		draw_line(_edit[3], _edit[2], GUIDE_COLOR, pixel * 1.5, true)
+		_dot(_edit[1], pixel * 6.0, Color(1.0, 0.8, 0.2))
+		_dot(_edit[2], pixel * 6.0, Color(1.0, 0.8, 0.2))
+		_dot(_edit[3], pixel * 6.0, Color.WHITE)
 
 	var details := "%d m" % roundi(length)
 	if radius != INF:
-		details += " | raio mín. %d m" % roundi(radius)
+		details += " | raio %d m" % roundi(radius)
 	if error != "":
 		details += "\n" + error
-	elif placed >= 2:
-		details += "\nEnter ou clique duplo: construir"
-	else:
-		details += "\nclique para marcar o próximo ponto"
+	elif not _edit.is_empty():
+		details += "\nEnter: construir"
 	_info.text = details
-	_info.position = get_viewport().get_canvas_transform() * _mouse + Vector2(18, 14)
+	_info.position = get_viewport().get_canvas_transform() * curves[-1][3] + Vector2(18, 14)
 
 
 func _dot(position: Vector2, size: float, color: Color) -> void:
@@ -352,10 +403,10 @@ func _draw() -> void:
 	if grid_enabled:
 		_draw_grid(pixel)
 	var anchor := _snap_point(_mouse)
-	if anchor.has("guide") and _draft == null:
+	if anchor.has("guide") and _edit.is_empty():
 		draw_dashed_line(anchor.guide, anchor.position, GUIDE_COLOR, pixel * 1.5, pixel * 8.0)
-	if _draft != null:
-		_draw_draft(pixel)
+	if curved and not _start.is_empty():
+		_draw_curve(pixel)
 		return
 	if _start.is_empty():
 		draw_circle(anchor.position, width / 2.0, VALID_COLOR)
