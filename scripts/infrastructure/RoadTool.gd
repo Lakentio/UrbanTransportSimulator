@@ -9,6 +9,8 @@ extends Node2D
 enum Mode { NONE, BUILD, DELETE }
 
 const SNAP_PIXELS: float = 16.0
+const GUIDE_PIXELS: float = 7.0 # as guias puxam menos que nós e vias
+const GUIDE_LENGTH: float = 300.0
 const GRID_CELL: float = 8.0 # encaixe; o desenho dobra quando fica apertado
 const GRID_PIXELS: float = 28.0 # espaçamento mínimo da grade na tela
 const ANGLE_STEP: float = PI / 12.0 # 15 graus
@@ -115,23 +117,24 @@ func _snap_point(position: Vector2) -> Dictionary:
 		return anchor
 
 	var point := position
-	var best := radius
+	var reach := _pixel() * GUIDE_PIXELS
+	var best := reach
 	for guide in _guides():
 		var origin: Vector2 = guide[0]
 		var direction: Vector2 = guide[1]
 		var along := (position - origin).dot(direction)
 		var closest := origin + direction * along
-		if along < radius or position.distance_to(closest) > best:
+		if along < radius or along > GUIDE_LENGTH or position.distance_to(closest) > best:
 			continue
 		best = position.distance_to(closest)
 		point = closest
 		anchor["guide"] = origin
 		# Onde a guia cruza o ângulo encaixado a partir do início.
-		if not _start.is_empty():
+		if not grid_enabled and not _start.is_empty():
 			var snapped := _snap_angle(closest)
 			var crossing = Geometry2D.line_intersects_line(
 				_start.position, snapped - _start.position, origin, direction)
-			if crossing != null and position.distance_to(crossing) < radius * 2.0:
+			if crossing != null and position.distance_to(crossing) < reach:
 				point = crossing
 
 	if not anchor.has("guide"):

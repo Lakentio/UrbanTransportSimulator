@@ -45,6 +45,8 @@ func _process(_delta: float) -> void:
 	_layers[Layer.MARKS].visible = not far
 	for node in _junction_nodes:
 		node.visible = not far
+		for child in node.get_children():
+			child.visible = zoom >= DETAIL_ZOOM
 	# De longe a largura acompanha o zoom; de perto, só muda ao trocar de nível.
 	if far or was_far:
 		for parts in _nodes.values():
@@ -105,11 +107,64 @@ func _rebuild_junctions() -> void:
 			node.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
 			_layers[layer].add_child(node)
 			_junction_nodes.append(node)
+		# Dobra de uma mesma via: as faixas continuam em curva pelo miolo.
+		var ids: Array = junction.segments
+		if ids.size() == 2 and network.segments[ids[0]].type == network.segments[ids[1]].type:
+			var median := Node2D.new()
+			median.position = network.nodes[id].position
+			median.draw.connect(_draw_bend.bind(median, id, false))
+			median.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
+			_layers[Layer.MARKS].add_child(median)
+			_junction_nodes.append(median)
+			var lines := Node2D.new()
+			lines.draw.connect(_draw_bend.bind(lines, id, true))
+			lines.visible = _zoom >= DETAIL_ZOOM
+			median.add_child(lines)
 	for parts in _nodes.values():
 		for part in parts:
 			part.queue_redraw()
 		for line in parts[Layer.MARKS].get_children():
 			line.queue_redraw()
+
+
+func _draw_bend(node: Node2D, id: int, lines: bool) -> void:
+	if not _junctions.has(id) or not network.nodes.has(id):
+		return
+	var junction: Dictionary = _junctions[id]
+	var first: int = junction.segments[0]
+	var second: int = junction.segments[1]
+	var type: RoadType = network.segments[first].type
+	if not lines:
+		if type.median_width > 0.0:
+			node.draw_polyline(_bend_curve(id, junction, 0.0), MEDIAN_COLOR, type.median_width, true)
+		return
+	if type.median_width > 0.0:
+		var lane := (type.lane_offsets[0] + type.lane_offsets[1]) / 2.0
+		for side in [-1.0, 1.0]:
+			_line(node, _bend_curve(id, junction, lane * side), WHITE, true)
+		return
+	_line(node, _bend_curve(id, junction, 0.0), type.line_color, type.parking_width == 0.0)
+	if type.parking_width > 0.0:
+		for side in [-1.0, 1.0]:
+			_line(node, _bend_curve(id, junction, (type.asphalt_width / 2.0 - type.parking_width) * side),
+				WHITE, false)
+
+
+# Curva, relativa ao nó, que une as duas pontas de uma marca a `offset` do eixo.
+func _bend_curve(node: int, junction: Dictionary, offset: float) -> PackedVector2Array:
+	var center: Vector2 = network.nodes[node].position
+	var ends := []
+	for i in 2:
+		var id: int = junction.segments[i]
+		var sample := JunctionBuilder._sample(network, id, node, junction.setbacks[id])
+		var direction: Vector2 = sample[1]
+		# As direções apontam para fora do nó: de um lado o desvio se inverte.
+		var side := direction.orthogonal() * (offset if i == 0 else -offset)
+		ends.append([sample[0] - center + side, direction])
+	var control = Geometry2D.line_intersects_line(ends[0][0], ends[0][1], ends[1][0], ends[1][1])
+	if control == null or control.length() > ends[0][0].length() + ends[1][0].length():
+		control = (ends[0][0] + ends[1][0]) / 2.0
+	return RoadGeometry.curve_points(ends[0][0], control, ends[1][0], 1.0)
 
 
 func _draw_junction(node: Node2D, id: int, layer: int) -> void:
@@ -206,16 +261,10 @@ func _setback(node: int, segment: int) -> float:
 	return _junctions[node].setbacks.get(segment, 0.0) if _junctions.has(node) else 0.0
 
 
-# Marcas param antes dos cruzamentos e das transições; numa dobra simples, não.
+# As marcas param onde começa o miolo do encontro.
 func _trimmed(id: int) -> PackedVector2Array:
 	var segment: Dictionary = network.segments[id]
-	var cuts := []
-	for node in [segment.a, segment.b]:
-		var ids: Array = network.nodes[node].segments
-		var stops: bool = ids.size() > 2 or ids.any(func(other):
-			return network.segments[other].type != segment.type)
-		cuts.append(_setback(node, id) if stops else 0.0)
-	return _cut(segment.points, cuts[0], cuts[1])
+	return _cut(segment.points, _setback(segment.a, id), _setback(segment.b, id))
 
 
 # A polilinha sem `from` metros no começo e `end_cut` no fim.
