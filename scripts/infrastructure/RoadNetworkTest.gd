@@ -183,7 +183,7 @@ func _test_segment_info() -> void:
 	check(net.get_segment_info(-1).is_empty(), "informações: ID negativo inválido")
 	check(net.get_segment_info(999999).is_empty(), "informações: ID inexistente")
 
-	_line(net, Vector2(50, -100), Vector2(50, 100))
+	_line(net, Vector2(50, 0), Vector2(50, 100))
 	var junction := net.find_node(Vector2(50, 0), 1.0)
 	check(junction >= 0, "informações: encontra nó da junção")
 	if junction >= 0:
