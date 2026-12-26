@@ -3,7 +3,7 @@ class_name RoadArc
 # Arco que sai de `start` no sentido `direction` e termina em `end`, escrito
 # como uma ou duas Béziers cúbicas: [início, c1, c2, fim].
 
-const MAX_PIECE: float = PI * 0.55 # acima disso um trecho só perde a forma
+const MAX_PIECE: float = PI * 1.01 # até meia-volta é um trecho só
 const STRAIGHT_SNAP: float = PI / 60.0 # 3 graus
 
 

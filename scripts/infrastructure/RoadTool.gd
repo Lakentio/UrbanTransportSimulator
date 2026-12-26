@@ -364,8 +364,6 @@ func _draw_curve(pixel: float) -> void:
 		length += RoadGeometry.length(line)
 		if not RoadGeometry.is_straight(c[0], c[1], c[2], c[3]):
 			radius = minf(radius, RoadGeometry.min_radius(c[0], c[1], c[2], c[3]))
-	draw_circle(curves[0][0], road_type.total_width() / 2.0, color)
-	draw_circle(curves[-1][3], road_type.total_width() / 2.0, color)
 	if not _edit.is_empty():
 		draw_line(_edit[0], _edit[1], GUIDE_COLOR, pixel * 1.5, true)
 		draw_line(_edit[3], _edit[2], GUIDE_COLOR, pixel * 1.5, true)
