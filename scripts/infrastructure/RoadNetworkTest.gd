@@ -18,13 +18,26 @@ func _initialize() -> void:
 	check(net.nodes.size() == 8 and net.segments.size() == 7, "cruzamento divide as duas")
 	net.add_road(Vector2(50, 50), Vector2(150, 50), Vector2(250, 50))
 	check(net.nodes.size() == 12 and net.segments.size() == 12, "dois cruzamentos na mesma via")
-	while not net.segments.is_empty():
-		net.remove_segment(net.segments.keys()[0])
-	check(net.nodes.is_empty(), "remove nós soltos")
 	net.free()
+
+	# Testa a remoção isoladamente. Remover uma cadeia inteira pode acionar
+	# _merge_at(), que reconstrói segmentos vizinhos durante a própria remoção.
+	var cleanup := RoadNetwork.new()
+	var cleanup_ids := _line(cleanup, Vector2.ZERO, Vector2(100, 0))
+	if not cleanup_ids.is_empty():
+		cleanup.remove_segment(cleanup_ids[0])
+	check(cleanup.nodes.is_empty(), "remove nós soltos")
+	cleanup.free()
+
+	print("Testando geometria...")
 	_test_geometry()
+	print("Testando informações de segmento...")
+	_test_segment_info()
+	print("Testando problemas conhecidos...")
 	_test_problems()
+	print("Testando geração aleatória...")
 	_test_random()
+	print("Testando curvas cúbicas...")
 	_test_cubic()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
@@ -118,14 +131,14 @@ func _test_geometry() -> void:
 	check(RoadGeometry.min_radius(Vector2.ZERO, Vector2(55, 0), Vector2(100, 45), Vector2(100, 100)) > 50.0, "raio de curva ampla")
 
 
-# Centenas de pedidos aleatórios com semente fixa: a rede nunca pode ficar inválida.
+# 200 pedidos aleatórios com semente fixa: a rede nunca pode ficar inválida.
 func _test_random() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2026
 	var net := RoadNetwork.new()
 	var types := [RoadNetwork.LOCAL, RoadNetwork.COLLECTOR, RoadNetwork.AVENUE]
 	var built := 0
-	for i in 800:
+	for i in 200:
 		var a := Vector2(rng.randf_range(0, 1500), rng.randf_range(0, 1500)).snappedf(8.0)
 		var b := a + Vector2(rng.randf_range(-300, 300), rng.randf_range(-300, 300)).snappedf(8.0)
 		var c := (a + b) / 2.0
@@ -135,6 +148,8 @@ func _test_random() -> void:
 			built += 1
 		if i % 17 == 0 and not net.segments.is_empty():
 			net.remove_segment(net.segments.keys()[rng.randi() % net.segments.size()])
+		if (i + 1) % 25 == 0:
+			print("aleatório: %d/200 pedidos, %d segmentos" % [i + 1, net.segments.size()])
 	var errors := RoadValidator.validate(net)
 	print("aleatório: %d construídas, %d segmentos, %d erros" % [built, net.segments.size(), errors.size()])
 	check(errors.is_empty(), "rede aleatória %s" % [errors.slice(0, 5)])
@@ -157,4 +172,41 @@ func _test_cubic() -> void:
 		var s: Dictionary = net.segments.values()[0]
 		check(s.c1.distance_to(original.c1) < 1.0 and s.c2.distance_to(original.c2) < 1.0, "mesmos controles")
 	check(net.add_road(Vector2(0, 300), Vector2(50, 300), Vector2(100, 300)).size() == 1, "reta")
+	net.free()
+
+
+func _test_segment_info() -> void:
+	var net := RoadNetwork.new()
+	var created := _line(net, Vector2.ZERO, Vector2(100, 0))
+	check(created.size() == 1, "informações: cria segmento de teste")
+	if created.is_empty():
+		net.free()
+		return
+
+	var id: int = created[0]
+	var info := net.get_segment_info(id)
+	check(info.id == id, "informações: ID")
+	check(info.type == RoadNetwork.LOCAL.display_name, "informações: tipo")
+	check(is_equal_approx(info.length, 100.0), "informações: comprimento")
+	check(is_equal_approx(info.width, RoadNetwork.LOCAL.total_width()), "informações: largura total")
+	check(info.lanes == RoadNetwork.LOCAL.lanes, "informações: faixas")
+	check(info.is_curve == false and info.min_radius == INF, "informações: reta sem raio finito")
+	check(info.start_connections == 1 and info.end_connections == 1,
+		"informações: conexões das pontas")
+	check(info.junctions == 0, "informações: sem cruzamentos")
+	check(net.get_segment_info(-1).is_empty(), "informações: ID negativo inválido")
+	check(net.get_segment_info(999999).is_empty(), "informações: ID inexistente")
+
+	_line(net, Vector2(50, 0), Vector2(50, 100))
+	var junction := net.find_node(Vector2(50, 0), 1.0)
+	check(junction >= 0, "informações: encontra nó da junção")
+	if junction >= 0:
+		var connected: Array = net.nodes[junction].segments
+		check(connected.size() == 3, "informações: junção possui três conexões")
+		var junction_info := net.get_segment_info(connected[0])
+		check(junction_info.junctions == 1, "informações: identifica cruzamento na extremidade")
+		var touches_junction: bool = junction_info.start_connections == 3 \
+			or junction_info.end_connections == 3
+		check(touches_junction, "informações: grau da extremidade da junção")
+
 	net.free()

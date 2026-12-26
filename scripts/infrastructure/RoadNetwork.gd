@@ -44,6 +44,42 @@ func find_segment(position: Vector2, radius: float) -> int:
 	return best
 
 
+
+# Informações derivadas de um segmento existente. Retorna {} para IDs inválidos.
+func get_segment_info(id: int) -> Dictionary:
+	if not segments.has(id):
+		return {}
+
+	var segment: Dictionary = segments[id]
+	var road_type: RoadType = segment.type
+	var start_node: int = segment.a
+	var end_node: int = segment.b
+	var start_connections: int = nodes[start_node].segments.size()
+	var end_connections: int = nodes[end_node].segments.size()
+	var start: Vector2 = nodes[start_node].position
+	var end: Vector2 = nodes[end_node].position
+	var is_curve := not RoadGeometry.is_straight(start, segment.c1, segment.c2, end)
+
+	return {
+		"id": id,
+		"start_node": start_node,
+		"end_node": end_node,
+		"type": road_type.display_name,
+		"length": RoadGeometry.length(segment.points),
+		"width": road_type.total_width(),
+		"asphalt_width": road_type.asphalt_width,
+		"sidewalk_width": road_type.sidewalk_width,
+		"median_width": road_type.median_width,
+		"parking_width": road_type.parking_width,
+		"lanes": road_type.lanes,
+		"min_radius": RoadGeometry.min_radius(start, segment.c1, segment.c2, end),
+		"is_curve": is_curve,
+		"start_connections": start_connections,
+		"end_connections": end_connections,
+		"junctions": int(start_connections >= 3) + int(end_connections >= 3)
+	}
+
+
 # Onde uma ponta nova se prenderia: num nó, no meio de uma via ou em lugar livre.
 func snap(position: Vector2, radius: float) -> Dictionary:
 	var node := find_node(position, radius)
