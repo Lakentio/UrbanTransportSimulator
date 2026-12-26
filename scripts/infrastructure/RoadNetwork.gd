@@ -85,6 +85,19 @@ func exit_directions(anchor: Dictionary) -> Array[Vector2]:
 	return directions
 
 
+# Muda a cada alteração: serve para saber se um plano guardado ainda vale.
+var revision := 0
+
+
+# Cópia solta, para testar construções sem tocar na rede de verdade.
+func copy() -> RoadNetwork:
+	var other := RoadNetwork.new()
+	other.nodes = nodes.duplicate(true)
+	other.segments = segments.duplicate(true)
+	other._next_id = _next_id
+	return other
+
+
 # Cria uma via, dividindo as que ela tocar ou cruzar.
 # Devolve os segmentos criados (vazio se o plano for recusado).
 func add_road(start: Vector2, control: Vector2, end: Vector2, radius: float = 0.0,
@@ -97,6 +110,7 @@ func apply(plan: RoadPlan) -> Array[int]:
 	var created: Array[int] = []
 	if not plan.ok():
 		return created
+	revision += 1
 	if plan.retype >= 0:
 		segments[plan.retype].type = plan.type
 		segment_removed.emit(plan.retype)
@@ -175,6 +189,7 @@ func _add_segment(a: int, control: Vector2, b: int, type: RoadType) -> int:
 
 # Remove o segmento e os nós que ficarem soltos.
 func remove_segment(id: int) -> void:
+	revision += 1
 	if not segments.has(id):
 		return
 	var segment: Dictionary = segments[id]
