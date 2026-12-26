@@ -3,7 +3,7 @@ extends Node2D
 # O mouse sempre controla o nó final da via.
 # Reta: clique no início e no fim. Curva: cada clique constrói um arco que
 # continua o anterior; numa ponta solta, o segundo clique escolhe a direção de
-# saída. E abre as alças para ajustar o trecho antes de construir (Enter).
+# saída. E liga o modo de ajuste: o clique abre as alças e Enter constrói.
 # R reta, C curva, X apaga, G liga/desliga a grade, Shift desliga os encaixes,
 # botão direito volta um passo e ESC sai.
 
@@ -30,6 +30,7 @@ var grid_enabled := true
 var curved := false
 var _start := {} # ponta inicial (ver RoadNetwork.snap)
 var _direction := Vector2.ZERO # sentido de saída escolhido ou herdado
+var adjust := false # o clique abre as alças em vez de construir
 var _edit: Array = [] # [início, c1, c2, fim] enquanto as alças estão abertas
 var _drag := -1 # índice em _edit sendo arrastado
 var _mouse := Vector2.ZERO
@@ -71,7 +72,8 @@ func _update_label() -> void:
 		"R: estrada reta  |  C: estrada curva  |  X: apagar  |  1/2/3: %s" % _type_name(),
 		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
 			_type_name(),
-			"Curva: um clique por trecho, E ajusta" if curved else "Reta: início, fim",
+			("Curva com ajuste: clique, mova as alças, Enter  (E: desligar)" if adjust
+			else "Curva: um clique por trecho  (E: ajustar antes de construir)") if curved else "Reta: início, fim",
 			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
@@ -273,10 +275,15 @@ func _click_path() -> void:
 		_start = _snap_point(_mouse)
 	elif not _edit.is_empty():
 		_drag = _grab(_mouse)
+		if _drag < 0: # clique fora das alças: o fim vai para lá
+			_drag = 3
+			_drag_to(_mouse)
 	elif _departure(_mouse) == Vector2.ZERO:
 		var offset: Vector2 = _snap_point(_mouse).position - _start.position
 		if offset.length() >= RoadNetwork.MIN_LENGTH:
 			_direction = offset.normalized()
+	elif adjust:
+		_open_edit()
 	else:
 		_build_curves(_curves())
 
@@ -298,18 +305,22 @@ func _build_curves(curves: Array) -> void:
 		_direction = leaving
 
 
+# Liga ou desliga o ajuste; pode ser antes ou no meio de uma estrada.
 func _toggle_edit() -> void:
-	if not curved or _start.is_empty():
+	if not curved:
 		return
-	if not _edit.is_empty():
-		_edit = []
-		_drag = -1
-	else:
-		var end: Vector2 = _snap_point(_mouse).position
-		var direction := _departure(end)
-		if direction != Vector2.ZERO and end.distance_to(_start.position) >= RoadNetwork.MIN_LENGTH:
-			_edit = RoadArc.cubic(_start.position, direction, end)
+	adjust = not adjust
+	_edit = []
+	_drag = -1
+	_update_label()
 	queue_redraw()
+
+
+func _open_edit() -> void:
+	var end: Vector2 = _snap_point(_mouse).position
+	var direction := _departure(end)
+	if direction != Vector2.ZERO and end.distance_to(_start.position) >= RoadNetwork.MIN_LENGTH:
+		_edit = RoadArc.cubic(_start.position, direction, end)
 
 
 func _grab(position: Vector2) -> int:
