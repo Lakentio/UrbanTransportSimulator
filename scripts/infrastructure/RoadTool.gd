@@ -70,7 +70,7 @@ func _cancel() -> void:
 func _update_label() -> void:
 	_label.text = [
 		"R: estrada reta  |  C: estrada curva  |  X: apagar  |  1/2/3: %s" % _type_name(),
-		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  ESC: sair" % [
+		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  Ctrl+Z: desfazer  |  ESC: sair" % [
 			_type_name(),
 			("Curva com ajuste: clique, mova as alças, Enter  (E: desligar)" if adjust
 			else "Curva: um clique por trecho  (E: ajustar antes de construir)") if curved else "Reta: início, fim",
@@ -189,6 +189,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_mode(Mode.DELETE)
 		elif event.keycode == KEY_ESCAPE:
 			_set_mode(Mode.NONE)
+		elif event.ctrl_pressed and event.keycode in [KEY_Z, KEY_Y]:
+			# Ctrl+Z desfaz; Ctrl+Y ou Ctrl+Shift+Z refaz.
+			var forward: bool = event.keycode == KEY_Y or event.shift_pressed
+			if network.redo() if forward else network.undo():
+				_cancel()
+				get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_G and mode == Mode.BUILD:
 			grid_enabled = not grid_enabled
 			_update_label()
@@ -228,13 +234,19 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_click() -> void:
 	if mode == Mode.DELETE:
-		network.remove_segment(network.find_segment(_mouse, _pixel() * SNAP_PIXELS))
+		var id := network.find_segment(_mouse, _pixel() * SNAP_PIXELS)
+		if id >= 0:
+			network.checkpoint()
+			network.remove_segment(id)
 	elif curved:
 		_click_path()
 	elif _start.is_empty():
 		_start = _snap_point(_mouse)
 	else:
 		var plan := _plan()
+		if not plan.ok():
+			return
+		network.checkpoint()
 		if not network.apply(plan).is_empty():
 			# A próxima via começa onde esta terminou.
 			_start = network.snap(plan.end(), 1.0)
@@ -297,6 +309,7 @@ func _build_curves(curves: Array) -> void:
 	# Chegando numa via existente a estrada termina; no vazio, ela continua.
 	var joined := _snap_point(end)
 	var finished: bool = joined.node >= 0 or joined.segment >= 0
+	network.checkpoint()
 	if not RoadArc.build(network, curves, road_type):
 		return
 	_cancel()

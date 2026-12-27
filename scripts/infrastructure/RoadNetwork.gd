@@ -89,6 +89,60 @@ func exit_directions(anchor: Dictionary) -> Array[Vector2]:
 var revision := 0
 
 
+const HISTORY_LIMIT: int = 100
+
+var _undo: Array = [] # estados anteriores a cada ação do jogador
+var _redo: Array = []
+
+
+# Chamado antes de uma ação: tudo o que vier depois é desfeito de uma vez.
+func checkpoint() -> void:
+	_undo.append(_snapshot())
+	if _undo.size() > HISTORY_LIMIT:
+		_undo.pop_front()
+	_redo.clear()
+
+
+func undo() -> bool:
+	return _step(_undo, _redo)
+
+
+func redo() -> bool:
+	return _step(_redo, _undo)
+
+
+func _step(from: Array, to: Array) -> bool:
+	if from.is_empty():
+		return false
+	to.append(_snapshot())
+	_restore(from.pop_back())
+	return true
+
+
+func _snapshot() -> Dictionary:
+	return {"nodes": nodes.duplicate(true), "segments": segments.duplicate(true)}
+
+
+# Avisa só o que mudou. Os números nunca são reaproveitados, então um segmento
+# com o mesmo número só pode ter mudado de tipo.
+func _restore(state: Dictionary) -> void:
+	var removed := []
+	var added := []
+	for id in segments:
+		if not state.segments.has(id) or state.segments[id].type != segments[id].type:
+			removed.append(id)
+	for id in state.segments:
+		if not segments.has(id) or state.segments[id].type != segments[id].type:
+			added.append(id)
+	nodes = state.nodes
+	segments = state.segments
+	revision += 1
+	for id in removed:
+		segment_removed.emit(id)
+	for id in added:
+		segment_added.emit(id)
+
+
 # Cópia solta, para testar construções sem tocar na rede de verdade.
 func copy() -> RoadNetwork:
 	var other := RoadNetwork.new()

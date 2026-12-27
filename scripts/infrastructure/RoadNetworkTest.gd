@@ -26,6 +26,7 @@ func _initialize() -> void:
 	_test_problems()
 	_test_random()
 	_test_cubic()
+	_test_history()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -157,4 +158,26 @@ func _test_cubic() -> void:
 		var s: Dictionary = net.segments.values()[0]
 		check(s.c1.distance_to(original.c1) < 1.0 and s.c2.distance_to(original.c2) < 1.0, "mesmos controles")
 	check(net.add_road(Vector2(0, 300), Vector2(50, 300), Vector2(100, 300)).size() == 1, "reta")
+	net.free()
+
+
+func _test_history() -> void:
+	var net := RoadNetwork.new()
+	check(not net.undo(), "nada a desfazer")
+	net.checkpoint()
+	_line(net, Vector2(0, 0), Vector2(200, 0))
+	net.checkpoint()
+	_line(net, Vector2(100, -100), Vector2(100, 100))
+	check(net.segments.size() == 4, "cruzamento")
+	net.undo()
+	check(net.segments.size() == 1 and net.nodes.size() == 2, "desfaz a transversal inteira")
+	net.redo()
+	check(net.segments.size() == 4 and RoadValidator.validate(net).is_empty(), "refaz")
+	net.undo()
+	net.undo()
+	check(net.segments.is_empty() and net.nodes.is_empty(), "volta ao vazio")
+	net.redo()
+	net.checkpoint()
+	_line(net, Vector2(0, 100), Vector2(200, 100))
+	check(not net.redo(), "ação nova apaga o refazer")
 	net.free()
