@@ -50,7 +50,50 @@ static func build(net: RoadNetwork, node: int) -> Dictionary:
 			setbacks[id] = maxf(setbacks[id], (wide - narrow) * 2.0)
 		setbacks[id] = minf(setbacks[id], RoadGeometry.length(net.segments[id].points) * 0.45)
 		needed = needed or setbacks[id] > 0.0
-	return {"segments": ids, "setbacks": setbacks} if needed else {}
+	if not needed:
+		return {}
+	return {"segments": ids, "setbacks": setbacks, "ramp": _find_ramp(net, node, ids)}
+
+
+# Encontro de via de acesso: uma via passa reto e as outras saem quase paralelas.
+# {main: [id, id], ramps: [id]}, ou {}.
+static func _find_ramp(net: RoadNetwork, node: int, ids: Array) -> Dictionary:
+	var directions := {}
+	for id in ids:
+		directions[id] = _sample(net, id, node, 0.0)[1]
+	for a in ids:
+		for b in ids:
+			if a >= b or absf(directions[a].angle_to(directions[b])) <= STRAIGHT:
+				continue
+			var ramps: Array = ids.filter(func(c): return c != a and c != b and minf(
+				absf(directions[c].angle_to(directions[a])),
+				absf(directions[c].angle_to(directions[b]))) < PI / 9.0)
+			if not ramps.is_empty():
+				return {"main": [a, b], "ramps": ramps}
+	return {}
+
+
+# Amostras do acesso a cada metro, medidas a partir da via principal:
+# {along, axis (ponto da principal), normal (para o lado do acesso), distance}.
+static func ramp_samples(net: RoadNetwork, node: int, junction: Dictionary, id: int) -> Array:
+	var result := []
+	var length := RoadGeometry.length(net.segments[id].points)
+	var along := 1.0
+	while along < length * 0.9:
+		var point: Vector2 = _sample(net, id, node, along)[0]
+		var best := {}
+		for main in junction.ramp.main:
+			var near := RoadGeometry.closest(net.segments[main].points, point)
+			if best.is_empty() or near.distance < best.distance:
+				best = near
+		if best.distance > 0.05:
+			result.append({"along": along, "axis": best.point,
+				"normal": best.point.direction_to(point), "distance": best.distance})
+			# Já está bem longe: o resto não interessa.
+			if best.distance > 40.0:
+				break
+		along += 1.0
+	return result
 
 
 # Contorno do miolo para uma camada; `half` devolve a meia largura do tipo.

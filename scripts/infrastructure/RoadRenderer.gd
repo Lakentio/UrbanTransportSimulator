@@ -9,6 +9,7 @@ enum Layer { SIDEWALK, CURB, ASPHALT, MARKS }
 
 const FAR_ZOOM: float = 0.6
 const DETAIL_ZOOM: float = 1.4
+const GORE_WIDTH: float = 3.0 # largura máxima do "bico" pintado
 const CURB_WIDTH: float = 0.4
 const LINE_WIDTH: float = 0.3
 const DASH: float = 3.0
@@ -107,6 +108,13 @@ func _rebuild_junctions() -> void:
 			node.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
 			_layers[layer].add_child(node)
 			_junction_nodes.append(node)
+		if not junction.ramp.is_empty():
+			var gore := Node2D.new()
+			gore.position = network.nodes[id].position
+			gore.draw.connect(_draw_gore.bind(gore, id))
+			gore.visible = _zoom <= 0.0 or _zoom >= FAR_ZOOM
+			_layers[Layer.MARKS].add_child(gore)
+			_junction_nodes.append(gore)
 		# Dobra de uma mesma via: as faixas continuam em curva pelo miolo.
 		var ids: Array = junction.segments
 		if ids.size() == 2 and network.segments[ids[0]].type == network.segments[ids[1]].type:
@@ -125,6 +133,40 @@ func _rebuild_junctions() -> void:
 			part.queue_redraw()
 		for line in parts[Layer.MARKS].get_children():
 			line.queue_redraw()
+
+
+# Boca do acesso: tracejado na borda da via principal e zebrado no bico.
+func _draw_gore(node: Node2D, id: int) -> void:
+	if not _junctions.has(id) or not network.nodes.has(id):
+		return
+	var junction: Dictionary = _junctions[id]
+	var main: RoadType = network.segments[junction.ramp.main[0]].type
+	var edge := main.asphalt_width / 2.0
+	var center: Vector2 = network.nodes[id].position
+	for ramp in junction.ramp.ramps:
+		var half: float = network.segments[ramp].type.asphalt_width / 2.0
+		var mouth := PackedVector2Array()
+		var outer := PackedVector2Array()
+		var inner := PackedVector2Array()
+		for sample in JunctionBuilder.ramp_samples(network, id, junction, ramp):
+			var gap: float = sample.distance - half # borda interna do acesso
+			if gap > edge:
+				break
+			var point: Vector2 = sample.axis - center + sample.normal * edge
+			if gap < edge - GORE_WIDTH:
+				if sample.distance > edge - half:
+					mouth.append(point)
+			else:
+				outer.append(point)
+				inner.append(sample.axis - center + sample.normal * gap)
+		for i in range(0, mouth.size() - 2, 6):
+			node.draw_line(mouth[i], mouth[i + 2], WHITE, 0.3, true)
+		if outer.size() < 2:
+			continue
+		node.draw_polyline(outer, WHITE, 0.3, true)
+		node.draw_polyline(inner, WHITE, 0.3, true)
+		for i in range(0, outer.size() - 3, 3):
+			node.draw_line(inner[i], outer[i + 3], WHITE, 0.6, true)
 
 
 func _draw_bend(node: Node2D, id: int, lines: bool) -> void:
@@ -264,7 +306,24 @@ func _setback(node: int, segment: int) -> float:
 # As marcas param onde começa o miolo do encontro.
 func _trimmed(id: int) -> PackedVector2Array:
 	var segment: Dictionary = network.segments[id]
-	return _cut(segment.points, _setback(segment.a, id), _setback(segment.b, id))
+	return _cut(segment.points, _mark_setback(segment.a, id), _mark_setback(segment.b, id))
+
+
+# Numa via de acesso, a principal segue pintada e o acesso só começa a ser
+# pintado quando o eixo dele sai do asfalto dela.
+func _mark_setback(node: int, id: int) -> float:
+	var junction: Dictionary = _junctions.get(node, {})
+	if junction.get("ramp", {}).is_empty():
+		return _setback(node, id)
+	if id in junction.ramp.main:
+		return 0.0
+	if not id in junction.ramp.ramps:
+		return _setback(node, id)
+	var edge: float = network.segments[junction.ramp.main[0]].type.asphalt_width / 2.0 + 1.0
+	for sample in JunctionBuilder.ramp_samples(network, node, junction, id):
+		if sample.distance >= edge:
+			return sample.along
+	return _setback(node, id)
 
 
 # A polilinha sem `from` metros no começo e `end_cut` no fim.
