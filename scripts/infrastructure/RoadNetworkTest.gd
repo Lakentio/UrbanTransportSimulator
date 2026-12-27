@@ -27,6 +27,7 @@ func _initialize() -> void:
 	_test_random()
 	_test_cubic()
 	_test_history()
+	_test_ramp()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -180,4 +181,19 @@ func _test_history() -> void:
 	net.checkpoint()
 	_line(net, Vector2(0, 100), Vector2(200, 100))
 	check(not net.redo(), "ação nova apaga o refazer")
+	net.free()
+
+
+func _test_ramp() -> void:
+	var net := RoadNetwork.new()
+	_line(net, Vector2(0, 0), Vector2(800, 0), RoadNetwork.AVENUE)
+	# Sai da avenida a 12 graus e volta a ela do mesmo jeito.
+	var out := Vector2.RIGHT.rotated(-RoadPlanner.RAMP_ANGLE)
+	var back := Vector2.RIGHT.rotated(RoadPlanner.RAMP_ANGLE)
+	var curve := RoadArc.joined(Vector2(150, 0), out, Vector2(600, 0), back)
+	check(not RoadPlanner.plan_cubic(net, curve[0], curve[1], curve[2], curve[3],
+		RoadNetwork.LOCAL).ok(), "sem o modo de acesso continua recusada")
+	check(RoadArc.build(net, [curve], RoadNetwork.LOCAL, true), "via de acesso: %s"
+		% [RoadArc.plans(net, [curve], RoadNetwork.LOCAL, true).map(func(p): return p.errors)])
+	check(net.segments.size() == 4 and RoadValidator.validate(net).is_empty(), "acesso ligado à avenida")
 	net.free()

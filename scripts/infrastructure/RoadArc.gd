@@ -33,12 +33,38 @@ static func pieces(start: Vector2, direction: Vector2, end: Vector2) -> Array:
 	return [cubic(start, direction, middle), cubic(middle, direction.rotated(angle / 2.0), end)]
 
 
+# Sentido da via que passa pelo ponto, apontando para `toward`; zero se não houver.
+static func road_direction(net: RoadNetwork, anchor: Dictionary, toward: Vector2) -> Vector2:
+	var along: Array[Vector2] = []
+	if anchor.segment >= 0:
+		var s: Dictionary = net.segments[anchor.segment]
+		along.append(RoadGeometry.direction_at(net.nodes[s.a].position, s.c1, s.c2,
+			net.nodes[s.b].position, anchor.t))
+	elif anchor.node >= 0 and net.nodes[anchor.node].segments.size() > 1:
+		for id in net.nodes[anchor.node].segments:
+			var points: PackedVector2Array = net.segments[id].points
+			along.append(points[0].direction_to(points[1]) if net.segments[id].a == anchor.node
+				else points[-1].direction_to(points[-2]))
+	var best := Vector2.ZERO
+	for direction in along:
+		for candidate in [direction, -direction]:
+			if best == Vector2.ZERO or candidate.dot(toward) > best.dot(toward):
+				best = candidate
+	return best
+
+
+# Liga duas direções dadas (faz "S"): usada para entrar em outra via.
+static func joined(start: Vector2, departure: Vector2, end: Vector2, arrival: Vector2) -> Array:
+	var reach := start.distance_to(end) * 0.39
+	return [start, start + departure * reach, end - arrival * reach, end]
+
+
 # Planos dos trechos, conferidos em uma cópia da rede.
-static func plans(net: RoadNetwork, curves: Array, type: RoadType) -> Array:
+static func plans(net: RoadNetwork, curves: Array, type: RoadType, ramp: bool = false) -> Array:
 	var trial := net.copy()
 	var result: Array = []
 	for c in curves:
-		var plan := RoadPlanner.plan_cubic(trial, c[0], c[1], c[2], c[3], type, 1.0)
+		var plan := RoadPlanner.plan_cubic(trial, c[0], c[1], c[2], c[3], type, 1.0, ramp)
 		result.append(plan)
 		if trial.apply(plan).is_empty():
 			break
@@ -47,9 +73,9 @@ static func plans(net: RoadNetwork, curves: Array, type: RoadType) -> Array:
 
 
 # Constrói todos os trechos ou nenhum.
-static func build(net: RoadNetwork, curves: Array, type: RoadType) -> bool:
-	if plans(net, curves, type).any(func(p): return not p.ok()):
+static func build(net: RoadNetwork, curves: Array, type: RoadType, ramp: bool = false) -> bool:
+	if plans(net, curves, type, ramp).any(func(p): return not p.ok()):
 		return false
 	for c in curves:
-		net.apply(RoadPlanner.plan_cubic(net, c[0], c[1], c[2], c[3], type, 1.0))
+		net.apply(RoadPlanner.plan_cubic(net, c[0], c[1], c[2], c[3], type, 1.0, ramp))
 	return true

@@ -4,6 +4,9 @@ class_name RoadPlanner
 
 const MIN_ANGLE: float = PI / 6.0 # 30 graus
 const CHECK_SPACING: float = 4.0
+# Vias de acesso saem e entram quase paralelas.
+const RAMP_ANGLE: float = PI / 15.0 # 12 graus
+const RAMP_MIN_ANGLE: float = PI / 22.5 # 8 graus
 # Abaixo disto de um nó, a via não é dividida: o cruzamento vai para o nó.
 const NODE_REACH: float = RoadNetwork.MIN_LENGTH + 0.5
 
@@ -16,9 +19,10 @@ static func plan(net: RoadNetwork, start: Vector2, control: Vector2, end: Vector
 
 
 static func plan_cubic(net: RoadNetwork, start: Vector2, c1: Vector2, c2: Vector2, end: Vector2,
-		type: RoadType, radius: float = 0.0) -> RoadPlan:
+		type: RoadType, radius: float = 0.0, ramp: bool = false) -> RoadPlan:
 	var result := RoadPlan.new()
 	result.type = type
+	result.ramp = ramp
 	var straight := RoadGeometry.is_straight(start, c1, c2, end)
 	# Pontas que parecem encostar (uma via de distância) são ligadas.
 	var reach := maxf(radius, type.total_width())
@@ -237,8 +241,8 @@ static func _check_angles(net: RoadNetwork, result: RoadPlan) -> void:
 			if curve.b == i:
 				added.append((points[-2] - points[-1]).normalized())
 			for direction in added:
-				if directions.any(func(d): return absf(d.angle_to(direction)) < MIN_ANGLE - 0.001):
-					result.errors.append("ângulo menor que 30°")
+				if directions.any(func(d): return absf(d.angle_to(direction)) < (RAMP_MIN_ANGLE if result.ramp else MIN_ANGLE) - 0.001):
+					result.errors.append("ângulo menor que %d°" % (8 if result.ramp else 30))
 					return
 				directions.append(direction)
 
@@ -271,10 +275,14 @@ static func _check_overlap_of(net: RoadNetwork, result: RoadPlan, path: PackedVe
 			box = box.expand(p)
 		if not box.grow(limit).intersects(bounds.grow(0.1)):
 			continue
+		# Até onde as duas podem correr coladas depois da junção.
+		var shared := limit * 2.0 + 4.0
+		if result.ramp:
+			shared = limit / sin(RAMP_ANGLE) * 1.3
 		for sample in samples:
 			if RoadGeometry.closest(segment.points, sample).distance >= limit:
 				continue
 			if not junctions.any(func(j): return (j.node >= 0 or j.segment >= 0) \
-					and sample.distance_to(j.position) <= limit * 2.0 + 4.0):
+					and sample.distance_to(j.position) <= shared):
 				result.errors.append("muito perto de outra via")
 				return

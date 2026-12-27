@@ -8,6 +8,7 @@ var points: Array[Dictionary] = [] # pontas e cruzamentos: {position, node, segm
 var curves: Array[Dictionary] = [] # a criar: {a, c1, c2, b, type}, com a/b índices de points
 var retype := -1 # segmento que só muda de tipo
 var type: RoadType
+var ramp := false # via de acesso: aceita ângulos pequenos
 
 
 func ok() -> bool:

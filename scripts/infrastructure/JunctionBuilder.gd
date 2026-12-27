@@ -38,7 +38,7 @@ static func build(net: RoadNetwork, node: int) -> Dictionary:
 		var corner = Geometry2D.line_intersects_line(
 			center + da.orthogonal() * -net.segments[a].type.total_width() / 2.0, da,
 			center + db.orthogonal() * net.segments[b].type.total_width() / 2.0, db)
-		if corner == null or corner.distance_to(center) > wide * 6.0:
+		if corner == null or corner.distance_to(center) > wide * 12.0:
 			continue
 		setbacks[a] = maxf(setbacks[a], (corner - center).dot(da) + FILLET)
 		setbacks[b] = maxf(setbacks[b], (corner - center).dot(db) + FILLET)

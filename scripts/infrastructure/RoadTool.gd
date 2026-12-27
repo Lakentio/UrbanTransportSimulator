@@ -30,6 +30,8 @@ var grid_enabled := true
 var curved := false
 var _start := {} # ponta inicial (ver RoadNetwork.snap)
 var _direction := Vector2.ZERO # sentido de saída escolhido ou herdado
+var ramp := false # via de acesso: sai e entra quase paralela
+var _ramp_side := 1.0 # lado da via em que o mouse passou por último
 var adjust := false # o clique abre as alças em vez de construir
 var _edit: Array = [] # [início, c1, c2, fim] enquanto as alças estão abertas
 var _drag := -1 # índice em _edit sendo arrastado
@@ -73,7 +75,8 @@ func _update_label() -> void:
 		"%s (%s)  |  1/2/3: tipo  |  G: grade (%s)  |  Shift: livre  |  Ctrl+Z: desfazer  |  ESC: sair" % [
 			_type_name(),
 			("Curva com ajuste: clique, mova as alças, Enter  (E: desligar)" if adjust
-			else "Curva: um clique por trecho  (E: ajustar antes de construir)") if curved else "Reta: início, fim",
+			else "Curva: um clique por trecho  (E: ajustar antes de construir)") + ("  |  V: via de acesso (%s)"
+			% ("ligada" if ramp else "desligada")) if curved else "Reta: início, fim",
 			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
@@ -202,6 +205,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_confirm()
 		elif event.keycode == KEY_E:
 			_toggle_edit()
+		elif event.keycode == KEY_V:
+			_toggle_ramp()
 		return
 	if not event is InputEventMouse:
 		return
@@ -257,6 +262,14 @@ func _departure(end: Vector2) -> Vector2:
 	if _direction != Vector2.ZERO:
 		return _direction
 	var chord: Vector2 = end - _start.position
+	if ramp:
+		var road := RoadArc.road_direction(network, _start, chord)
+		if road != Vector2.ZERO:
+			# Com o mouse em cima da própria via, vale o último lado escolhido.
+			var away := road.cross(_mouse - _start.position)
+			if absf(away) > 4.0:
+				_ramp_side = signf(away)
+			return road.rotated(RoadPlanner.RAMP_ANGLE * _ramp_side)
 	var best := Vector2.ZERO
 	for exit in network.exit_directions(_start):
 		if best == Vector2.ZERO or exit.dot(chord) > best.dot(chord):
@@ -269,14 +282,25 @@ func _curves() -> Array:
 	if not _edit.is_empty():
 		return [_edit]
 	var end: Vector2 = _snap_point(_mouse).position
-	return RoadArc.pieces(_start.position, _departure(end), end)
+	var departure := _departure(end)
+	if ramp:
+		# Terminando numa via, chega quase paralela a ela.
+		var chord: Vector2 = end - _start.position
+		var road := RoadArc.road_direction(network, _snap_point(_mouse), chord)
+		if road != Vector2.ZERO:
+			# Vindo de um lado, a chegada se inclina para o outro.
+			var away := road.cross(_start.position - end)
+			var side := signf(away) if absf(away) > 4.0 else _ramp_side
+			var arrival := road.rotated(-side * RoadPlanner.RAMP_ANGLE)
+			return [RoadArc.joined(_start.position, departure, end, arrival)]
+	return RoadArc.pieces(_start.position, departure, end)
 
 
 func _problem(curves: Array) -> String:
 	var last: Vector2 = curves[-1][3]
 	if _edit.is_empty() and absf(RoadArc.turn(_start.position, _departure(last), last)) > PI * 1.01:
 		return "o fim está atrás da saída"
-	for plan in RoadArc.plans(network, curves, road_type):
+	for plan in RoadArc.plans(network, curves, road_type, ramp):
 		if not plan.ok():
 			return plan.errors[0]
 	return ""
@@ -310,12 +334,22 @@ func _build_curves(curves: Array) -> void:
 	var joined := _snap_point(end)
 	var finished: bool = joined.node >= 0 or joined.segment >= 0
 	network.checkpoint()
-	if not RoadArc.build(network, curves, road_type):
+	if not RoadArc.build(network, curves, road_type, ramp):
 		return
 	_cancel()
 	if not finished:
 		_start = network.snap(end, 1.0)
 		_direction = leaving
+
+
+func _toggle_ramp() -> void:
+	if not curved:
+		return
+	ramp = not ramp
+	_edit = []
+	_drag = -1
+	_update_label()
+	queue_redraw()
 
 
 # Liga ou desliga o ajuste; pode ser antes ou no meio de uma estrada.
@@ -333,7 +367,7 @@ func _open_edit() -> void:
 	var end: Vector2 = _snap_point(_mouse).position
 	var direction := _departure(end)
 	if direction != Vector2.ZERO and end.distance_to(_start.position) >= RoadNetwork.MIN_LENGTH:
-		_edit = RoadArc.cubic(_start.position, direction, end)
+		_edit = _curves()[0].duplicate()
 
 
 func _grab(position: Vector2) -> int:
