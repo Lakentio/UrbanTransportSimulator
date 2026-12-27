@@ -319,7 +319,9 @@ func _mark_setback(node: int, id: int) -> float:
 		return 0.0
 	if not id in junction.ramp.ramps:
 		return _setback(node, id)
-	var edge: float = network.segments[junction.ramp.main[0]].type.asphalt_width / 2.0 + 1.0
+	# Só depois que a borda de dentro do acesso deixa o asfalto da principal.
+	var edge: float = (network.segments[junction.ramp.main[0]].type.asphalt_width
+		+ network.segments[id].type.asphalt_width) / 2.0
 	for sample in JunctionBuilder.ramp_samples(network, node, junction, id):
 		if sample.distance >= edge:
 			return sample.along

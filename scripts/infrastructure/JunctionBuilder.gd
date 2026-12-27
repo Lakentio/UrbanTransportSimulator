@@ -67,7 +67,7 @@ static func _find_ramp(net: RoadNetwork, node: int, ids: Array) -> Dictionary:
 				continue
 			var ramps: Array = ids.filter(func(c): return c != a and c != b and minf(
 				absf(directions[c].angle_to(directions[a])),
-				absf(directions[c].angle_to(directions[b]))) < PI / 9.0)
+				absf(directions[c].angle_to(directions[b]))) < PI / 6.0 - 0.01)
 			if not ramps.is_empty():
 				return {"main": [a, b], "ramps": ramps}
 	return {}

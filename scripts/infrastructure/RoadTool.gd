@@ -76,7 +76,7 @@ func _update_label() -> void:
 			_type_name(),
 			("Curva com ajuste: clique, mova as alças, Enter  (E: desligar)" if adjust
 			else "Curva: um clique por trecho  (E: ajustar antes de construir)") + ("  |  V: via de acesso (%s)"
-			% ("ligada" if ramp else "desligada")) if curved else "Reta: início, fim",
+			% ("ligada, via estreita própria" if ramp else "desligada")) if curved else "Reta: início, fim",
 			"ligada" if grid_enabled else "desligada"],
 		"Apagando: clique em uma estrada  |  ESC: sair",
 	][mode]
@@ -257,6 +257,11 @@ func _on_click() -> void:
 			_start = network.snap(plan.end(), 1.0)
 
 
+# No modo de acesso a via é sempre a estreita própria para isso.
+func _build_type() -> RoadType:
+	return RoadNetwork.RAMP if curved and ramp else road_type
+
+
 # Sentido em que a curva sai: o herdado ou o da via de onde ela parte.
 func _departure(end: Vector2) -> Vector2:
 	if _direction != Vector2.ZERO:
@@ -300,7 +305,7 @@ func _problem(curves: Array) -> String:
 	var last: Vector2 = curves[-1][3]
 	if _edit.is_empty() and absf(RoadArc.turn(_start.position, _departure(last), last)) > PI * 1.01:
 		return "o fim está atrás da saída"
-	for plan in RoadArc.plans(network, curves, road_type, ramp):
+	for plan in RoadArc.plans(network, curves, _build_type(), ramp and curved):
 		if not plan.ok():
 			return plan.errors[0]
 	return ""
@@ -334,7 +339,7 @@ func _build_curves(curves: Array) -> void:
 	var joined := _snap_point(end)
 	var finished: bool = joined.node >= 0 or joined.segment >= 0
 	network.checkpoint()
-	if not RoadArc.build(network, curves, road_type, ramp):
+	if not RoadArc.build(network, curves, _build_type(), ramp and curved):
 		return
 	_cancel()
 	if not finished:
@@ -418,7 +423,7 @@ func _draw_curve(pixel: float) -> void:
 	var radius := INF
 	for c in curves:
 		var line := RoadGeometry.curve_points(c[0], c[1], c[2], c[3], 4.0)
-		draw_polyline(line, color, road_type.total_width(), true)
+		draw_polyline(line, color, _build_type().total_width(), true)
 		length += RoadGeometry.length(line)
 		if not RoadGeometry.is_straight(c[0], c[1], c[2], c[3]):
 			radius = minf(radius, RoadGeometry.min_radius(c[0], c[1], c[2], c[3]))

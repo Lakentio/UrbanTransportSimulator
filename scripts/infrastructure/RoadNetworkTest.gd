@@ -28,6 +28,7 @@ func _initialize() -> void:
 	_test_cubic()
 	_test_history()
 	_test_ramp()
+	_test_ramp_sizes()
 	print("falhas: ", failures)
 	quit(1 if failures > 0 else 0)
 
@@ -197,3 +198,28 @@ func _test_ramp() -> void:
 		% [RoadArc.plans(net, [curve], RoadNetwork.LOCAL, true).map(func(p): return p.errors)])
 	check(net.segments.size() == 4 and RoadValidator.validate(net).is_empty(), "acesso ligado à avenida")
 	net.free()
+
+
+# Curto demais é recusado; a partir daí qualquer comprimento vale.
+func _test_ramp_sizes() -> void:
+	var accepted: Array[bool] = []
+	for d in [60.0, 120.0, 180.0, 240.0, 320.0, 400.0, 600.0, 900.0]:
+		var net := RoadNetwork.new()
+		_line(net, Vector2(-600, 0), Vector2(600, 0), RoadNetwork.AVENUE)
+		var curve := RoadArc.joined(Vector2(-d / 2.0, 0), Vector2.RIGHT.rotated(-RoadPlanner.RAMP_ANGLE),
+			Vector2(d / 2.0, 0), Vector2.RIGHT.rotated(RoadPlanner.RAMP_ANGLE))
+		var ok := RoadArc.build(net, [curve], RoadNetwork.RAMP, true)
+		accepted.append(ok)
+		if ok:
+			check(RoadValidator.validate(net).is_empty(), "acesso de %d m" % d)
+			var found := 0
+			for node in net.nodes:
+				var junction := JunctionBuilder.build(net, node)
+				if not junction.is_empty() and not junction.ramp.is_empty():
+					found += 1
+			check(found == 2, "bocas reconhecidas em %d m: %d" % [d, found])
+		net.free()
+	print("acessos aceitos por tamanho: ", accepted)
+	check(not accepted[0] and not accepted[1] and accepted[-1], "curtos recusados, longos aceitos")
+	check(accepted.find(true) >= 0 and accepted.slice(accepted.find(true)).all(func(v): return v),
+		"sem buracos entre os tamanhos aceitos")

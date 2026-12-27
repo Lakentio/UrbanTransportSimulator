@@ -275,10 +275,12 @@ static func _check_overlap_of(net: RoadNetwork, result: RoadPlan, path: PackedVe
 			box = box.expand(p)
 		if not box.grow(limit).intersects(bounds.grow(0.1)):
 			continue
-		# Até onde as duas podem correr coladas depois da junção.
-		var shared := limit * 2.0 + 4.0
 		if result.ramp:
-			shared = limit / sin(RAMP_ANGLE) * 1.3
+			_check_divergence(result, path, segment.points, limit, junctions)
+			if not result.ok():
+				return
+			continue
+		var shared := limit * 2.0 + 4.0
 		for sample in samples:
 			if RoadGeometry.closest(segment.points, sample).distance >= limit:
 				continue
@@ -286,3 +288,30 @@ static func _check_overlap_of(net: RoadNetwork, result: RoadPlan, path: PackedVe
 					and sample.distance_to(j.position) <= shared):
 				result.errors.append("muito perto de outra via")
 				return
+
+
+# Um acesso só pode correr colado na via a partir das próprias junções, e tem
+# de se separar dela por completo, qualquer que seja o tamanho.
+static func _check_divergence(result: RoadPlan, path: PackedVector2Array,
+		other: PackedVector2Array, limit: float, junctions: Array) -> void:
+	var close: Array[bool] = []
+	for point in path:
+		close.append(RoadGeometry.closest(other, point).distance < limit)
+	var joined := func(point: Vector2) -> bool:
+		return junctions.any(func(j): return (j.node >= 0 or j.segment >= 0) \
+			and point.distance_to(j.position) < limit)
+	var first := 0
+	var last := path.size() - 1
+	if joined.call(path[0]):
+		while first <= last and close[first]:
+			first += 1
+	if joined.call(path[-1]):
+		while last >= first and close[last]:
+			last -= 1
+	if first > last:
+		result.errors.append("acesso curto demais: não se separa da via")
+		return
+	for i in range(first, last + 1):
+		if close[i]:
+			result.errors.append("muito perto de outra via")
+			return
